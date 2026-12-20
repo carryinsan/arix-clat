@@ -665,7 +665,8 @@ await test('Vercel multi-segment rewrites route /api/auth/signup, /api/auth/logi
   const vj = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
   assert.ok(vj.functions['api/index.js'], 'vercel.json must configure api/index.js');
   assert.equal(vj.rewrites[0].source, '/api/(.*)', 'First rewrite must catch all /api/(.*)');
-  assert.equal(vj.rewrites[0].destination, '/api/index.js?__arix_path=$1', 'First rewrite must forward to /api/index.js?__arix_path=$1');
+  assert.ok(!vj.cleanUrls, 'cleanUrls must NOT be true when rewriting to /index.html or /api');
+  assert.equal(vj.rewrites[0].destination, '/api?__arix_path=$1', 'First rewrite must forward to /api?__arix_path=$1');
 
   const db = makeSchemaStrictMockDb();
   const redis = makeMockRedis();
@@ -674,7 +675,7 @@ await test('Vercel multi-segment rewrites route /api/auth/signup, /api/auth/logi
   // Simulate exact Vercel rewrite URL for 2-segment /api/auth/signup
   const su = await callApi(handler, {
     method: 'POST',
-    url: '/api/index.js?__arix_path=auth/signup',
+    url: '/api?__arix_path=auth/signup',
     body: { email: 'verceltest@example.com', password: 'Password123', aspirant_name: 'Vercel Tester' }
   });
   assert.equal(su.status, 201, `Rewritten /api/auth/signup must return 201, got ${su.status}: ${JSON.stringify(su.json)}`);
@@ -683,7 +684,7 @@ await test('Vercel multi-segment rewrites route /api/auth/signup, /api/auth/logi
   // Simulate exact Vercel rewrite URL for 2-segment /api/auth/login
   const li = await callApi(handler, {
     method: 'POST',
-    url: '/api/index.js?__arix_path=auth/login',
+    url: '/api?__arix_path=auth/login',
     body: { email: 'verceltest@example.com', password: 'Password123' }
   });
   assert.equal(li.status, 200, 'Rewritten /api/auth/login must return 200');
@@ -691,7 +692,7 @@ await test('Vercel multi-segment rewrites route /api/auth/signup, /api/auth/logi
   // Simulate exact Vercel rewrite URL for /api/bootstrap?fresh=1
   const bs = await callApi(handler, {
     method: 'GET',
-    url: '/api/index.js?__arix_path=bootstrap&fresh=1',
+    url: '/api?__arix_path=bootstrap&fresh=1',
     token: tok
   });
   assert.equal(bs.status, 200, 'Rewritten /api/bootstrap?fresh=1 must return 200');
@@ -700,7 +701,7 @@ await test('Vercel multi-segment rewrites route /api/auth/signup, /api/auth/logi
   // Simulate exact Vercel rewrite URL for 2-segment /api/sessions/nonexistent
   const del = await callApi(handler, {
     method: 'DELETE',
-    url: '/api/index.js?__arix_path=sessions/nonexistent',
+    url: '/api?__arix_path=sessions/nonexistent',
     token: tok
   });
   assert.equal(del.status, 404, 'Rewritten /api/sessions/:id must reach session handler and return 404 JSON');
