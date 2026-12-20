@@ -202,12 +202,16 @@ export function renderErrors(root, state, app) {
                         .slice(0, 80)
                         .map((e) => {
                           const meta = codes.find((c) => c.code === e.primary_error_code);
+                          const secMeta = e.secondary_error_code ? codes.find((c) => c.code === e.secondary_error_code) : null;
+                          const qTag = e.question_number ? `Q${e.question_number}` : '';
                           return `
                         <tr>
                           <td class="mono small">${esc(e.error_date)}</td>
                           <td><span class="badge badge-cyan">${esc(e.section.toUpperCase())}</span></td>
                           <td>
                             <span class="mono"><strong>${esc(e.primary_error_code)}</strong></span>
+                            ${secMeta ? `<span class="badge badge-purple tiny mono">+ ${esc(e.secondary_error_code)}</span>` : ''}
+                            ${qTag ? `<span class="badge badge-cyan tiny mono">${esc(qTag)}${e.source_name ? ` · ${esc(e.source_name)}` : ''}</span>` : ''}
                             ${e.occurrence_count > 1 ? `<span class="badge badge-orange">x${e.occurrence_count}</span>` : ''}
                             ${e.is_repeated ? `<span class="badge badge-red">Repeat</span>` : ''}
                             <div class="small muted">${esc(meta?.label || '')}</div>

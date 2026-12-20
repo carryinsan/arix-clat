@@ -501,3 +501,92 @@ export function validateErrorInput(body, tz = 'Asia/Kolkata', allowedSections = 
     }
   };
 }
+
+export function validateQuestionItems(questions, tz = 'Asia/Kolkata', allowedSections = ['english', 'legal', 'logical', 'qt', 'gk']) {
+  if (!Array.isArray(questions) || questions.length === 0) {
+    return { valid: false, errors: ['Provide at least one question item.'] };
+  }
+  if (questions.length > 350) {
+    return { valid: false, errors: ['Maximum 350 individual questions per session.'] };
+  }
+  const allowedSet = new Set(allowedSections.map((s) => String(s).toLowerCase()));
+  const validOutcomes = new Set(['correct', 'wrong', 'skipped']);
+  const errors = [];
+  const cleaned = [];
+  const sectionCounts = {};
+  const sectionAccuracy = {};
+
+  for (let i = 0; i < questions.length; i++) {
+    const q = questions[i] || {};
+    const sec = cleanText(q.section, 32).toLowerCase();
+    if (!allowedSet.has(sec)) {
+      errors.push(`Question #${i + 1}: invalid section "${sec}".`);
+      continue;
+    }
+    const outcome = cleanText(q.outcome, 16).toLowerCase();
+    if (!validOutcomes.has(outcome)) {
+      errors.push(`Question #${i + 1}: outcome must be correct, wrong, or skipped.`);
+      continue;
+    }
+    const qNum = clampInt(q.question_number ?? i + 1, 1, 500);
+    const timeSec = q.time_seconds !== undefined && q.time_seconds !== null && q.time_seconds !== ''
+      ? clampInt(q.time_seconds, 1, 3600)
+      : null;
+
+    let primaryCode = null;
+    let secondaryCode = null;
+    let rootCause = null;
+    const notes = cleanText(q.notes || '', 400);
+
+    if (outcome === 'wrong') {
+      const pCode = cleanText(q.primary_error_code || 'NOT_SURE', 32).toUpperCase();
+      if (!TAXONOMY_MAP[pCode]) {
+        errors.push(`Question #${qNum}: unknown primary error code "${pCode}".`);
+        continue;
+      }
+      const pEntry = TAXONOMY_MAP[pCode];
+      if (pEntry.section && !['universal', 'preparation'].includes(pEntry.section) && pEntry.section !== sec) {
+        errors.push(`Question #${qNum}: error code ${pCode} belongs to ${pEntry.section}, not ${sec}.`);
+        continue;
+      }
+      primaryCode = pCode;
+
+      if (q.secondary_error_code) {
+        const sCode = cleanText(q.secondary_error_code, 32).toUpperCase();
+        if (sCode && sCode !== pCode) {
+          if (!TAXONOMY_MAP[sCode]) {
+            errors.push(`Question #${qNum}: unknown secondary error code "${sCode}".`);
+            continue;
+          }
+          const sEntry = TAXONOMY_MAP[sCode];
+          if (sEntry.section && !['universal', 'preparation'].includes(sEntry.section) && sEntry.section !== sec) {
+            errors.push(`Question #${qNum}: secondary error code ${sCode} belongs to ${sEntry.section}, not ${sec}.`);
+            continue;
+          }
+          secondaryCode = sCode;
+        }
+      }
+      rootCause = cleanText(q.root_cause || 'Not sure', 100) || 'Not sure';
+    }
+
+    sectionCounts[sec] = (sectionCounts[sec] || 0) + 1;
+    if (!sectionAccuracy[sec]) sectionAccuracy[sec] = { correct: 0, wrong: 0 };
+    if (outcome === 'correct') sectionAccuracy[sec].correct += 1;
+    else if (outcome === 'wrong') sectionAccuracy[sec].wrong += 1;
+
+    cleaned.push({
+      question_number: qNum,
+      section: sec,
+      source_name: cleanText(q.source_name || 'Practice Set', 120) || 'Practice Set',
+      outcome,
+      time_seconds: timeSec,
+      primary_error_code: primaryCode,
+      secondary_error_code: secondaryCode,
+      root_cause: rootCause,
+      notes
+    });
+  }
+
+  if (errors.length) return { valid: false, errors: errors.slice(0, 6) };
+  return { valid: true, items: cleaned, sectionCounts, sectionAccuracy };
+}

@@ -600,8 +600,8 @@ await test('Multi-User Auth, Strict Isolation, Atomic RPCs & Resumable v7.0 Back
   // User A exports v7.0 backup
   const expA = await callApi(handler, { method: 'GET', url: '/api/export', token: tokenA });
   assert.equal(expA.status, 200);
-  assert.equal(expA.json.data.backup_version, '7.0');
-  assert.equal(expA.json.version, 'arixclat-7.0');
+  assert.equal(expA.json.data.backup_version, '8.0');
+  assert.equal(expA.json.version, 'arixclat-8.0');
   assert.equal(expA.json.data.sessions.length, 1);
   assert.equal(expA.json.data.mocks.length, 1);
   assert.equal(expA.json.data.error_logs.length, 1);
@@ -706,6 +706,129 @@ await test('Vercel multi-segment rewrites route /api/auth/signup, /api/auth/logi
   });
   assert.equal(del.status, 404, 'Rewritten /api/sessions/:id must reach session handler and return 404 JSON');
   assert.ok(del.json.error, '404 must be JSON from handler, not plain-text edge 404');
+});
+
+
+// Test 14: AI Analyst Deterministic Fallback (Zero 500s on Groq 401) + Personal Groq Key Isolation
+await test('AI Analyst returns HTTP 200 3-Part Evidence fallback when Groq is unavailable & never leaks custom_groq_key', async () => {
+  const db = makeSchemaStrictMockDb();
+  const redis = makeMockRedis();
+  const handler = createHandler({ db, redis });
+
+  const su = await callApi(handler, {
+    method: 'POST',
+    url: '/api/auth/signup',
+    body: { email: 'aitest@example.com', password: 'Password123', aspirant_name: 'AI Tester' }
+  });
+  const tok = su.json.token;
+
+  // Save a custom_groq_key via PATCH /api/profile
+  const patchRes = await callApi(handler, {
+    method: 'PATCH',
+    url: '/api/profile',
+    token: tok,
+    body: { custom_groq_key: 'gsk_test_secret_never_leak' }
+  });
+  assert.equal(patchRes.status, 200);
+
+  // Bootstrap must NEVER expose the raw key, only has_custom_groq_key: true
+  const boot = await callApi(handler, { method: 'GET', url: '/api/bootstrap?fresh=1', token: tok });
+  assert.equal(boot.status, 200);
+  assert.equal(boot.json.profile.has_custom_groq_key, true);
+  assert.equal(boot.json.profile.metadata?.custom_groq_key, undefined, 'Raw custom_groq_key must NEVER be leaked to client');
+
+  // Call /api/ai/analyze (even with invalid/offline Groq keys, must return HTTP 200 with 3-Part Evidence Standard!)
+  const aiRes = await callApi(handler, {
+    method: 'POST',
+    url: '/api/ai/analyze',
+    token: tok,
+    body: { mode: 'qa', question: 'What is my biggest weakness?' }
+  });
+  assert.equal(aiRes.status, 200, `AI Analyst must return 200 fallback, never 500 (got ${aiRes.status}: ${JSON.stringify(aiRes.json)})`);
+  assert.ok(aiRes.json.analysis.includes('Evidence'), 'Fallback must include Evidence section');
+  assert.ok(aiRes.json.analysis.includes('Interpretation'), 'Fallback must include Interpretation section');
+  assert.ok(aiRes.json.analysis.includes('Suggested Action'), 'Fallback must include Suggested Action section');
+});
+
+
+// Test 15: V8 Unified Question + Error Logging, Cross-App Linking, V8 Analytics & Multi-User question_logs Isolation
+await test('V8 Unified Question Grid auto-logs linked Primary+Secondary errors, computes V8 analytics & isolates users', async () => {
+  const v8Sql = fs.readFileSync(path.join(ROOT, 'supabase_v8_patch.sql'), 'utf8');
+  assert.ok(v8Sql.includes('CREATE TABLE IF NOT EXISTS public.question_logs'), 'supabase_v8_patch.sql must create question_logs');
+  assert.ok(v8Sql.includes('GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role'), 'supabase_v8_patch.sql must grant service_role');
+
+  const db = makeSchemaStrictMockDb();
+  const redis = makeMockRedis();
+  const handler = createHandler({ db, redis });
+  const today = getLocalIsoDate('Asia/Kolkata');
+
+  const suA = await callApi(handler, {
+    method: 'POST',
+    url: '/api/auth/signup',
+    body: { email: 'v8a@example.com', password: 'Password123', aspirant_name: 'V8 User A' }
+  });
+  const tokA = suA.json.token;
+
+  const suB = await callApi(handler, {
+    method: 'POST',
+    url: '/api/auth/signup',
+    body: { email: 'v8b@example.com', password: 'Password123', aspirant_name: 'V8 User B' }
+  });
+  const tokB = suB.json.token;
+
+  // Submit 4 questions (2 correct, 1 wrong with primary + secondary error, 1 skipped)
+  const smartRes = await callApi(handler, {
+    method: 'POST',
+    url: '/api/sessions',
+    token: tokA,
+    body: {
+      log_date: today,
+      session_label: 'LegalEdge RC Set 1',
+      duration_minutes: 15,
+      questions: [
+        { question_number: 1, section: 'english', source_name: 'LegalEdge RC Set 1', outcome: 'correct', time_seconds: 50 },
+        { question_number: 2, section: 'english', source_name: 'LegalEdge RC Set 1', outcome: 'correct', time_seconds: 55 },
+        {
+          question_number: 3,
+          section: 'english',
+          source_name: 'LegalEdge RC Set 1',
+          outcome: 'wrong',
+          time_seconds: 30,
+          primary_error_code: 'EN03',
+          secondary_error_code: 'EX04',
+          root_cause: 'Rushed reading',
+          notes: 'Jumped to conclusion without checking last paragraph'
+        },
+        { question_number: 4, section: 'english', source_name: 'LegalEdge RC Set 1', outcome: 'skipped' }
+      ]
+    }
+  });
+  assert.equal(smartRes.status, 201, `Smart session failed: ${JSON.stringify(smartRes.json)}`);
+  assert.equal(smartRes.json.questions_logged, 4);
+  assert.equal(smartRes.json.errors_auto_logged, 1);
+
+  // Verify User A bootstrap has connected question_logs, linked error_logs, and V8 analytics
+  const bootA = await callApi(handler, { method: 'GET', url: '/api/bootstrap?fresh=1', token: tokA });
+  assert.equal(bootA.status, 200);
+  assert.equal(bootA.json.question_logs.length, 4);
+  assert.equal(bootA.json.error_logs.length, 1);
+  assert.equal(bootA.json.error_logs[0].primary_error_code, 'EN03');
+  assert.equal(bootA.json.error_logs[0].secondary_error_code, 'EX04');
+  assert.equal(bootA.json.error_logs[0].question_number, 3);
+
+  const qa = bootA.json.analytics.question_analytics;
+  assert.equal(qa.totals.logged_questions, 4);
+  assert.equal(qa.totals.correct, 2);
+  assert.equal(qa.totals.wrong, 1);
+  assert.equal(qa.totals.skipped, 1);
+  assert.equal(qa.totals.total_marks_lost, 1.25);
+  assert.equal(qa.top_error_pairs.length, 1);
+  assert.equal(qa.top_error_pairs[0].pair, 'EN03 + EX04');
+
+  // Verify User B sees ZERO of User A's question_logs or auto-logged errors!
+  const bootB = await callApi(handler, { method: 'GET', url: '/api/bootstrap?fresh=1', token: tokB });
+  assert.equal(bootB.json.question_logs.length, 0, 'User B must see 0 of User A question_logs');
+  assert.equal(bootB.json.error_logs.length, 0, 'User B must see 0 of User A linked errors');
 });
 
 console.log(`\n=== AUDIT COMPLETE: ${passed} passed, ${failed} failed ===\n`);

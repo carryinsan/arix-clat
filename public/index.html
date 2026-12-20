@@ -7,7 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=IBM+Plex+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/css/styles.css" />
   <script type="importmap">
     {
@@ -30,7 +30,7 @@
   <div id="auth-gate" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="ArixCLAT Account Sign In">
     <div class="glass-card modal-box auth-box">
       <div class="brand-mark-lg">ARIX<span>CLAT</span></div>
-      <h2 id="auth-heading">Sign In to Your Command Center</h2>
+      <h2 id="auth-heading">Sign In to Your Study Space</h2>
       <p class="muted small" id="auth-subtitle">Your CLAT 2028 performance data is strictly isolated to your private account.</p>
       <div class="auth-tabs" role="tablist">
         <button type="button" class="auth-tab active" data-auth-mode="login">Sign In</button>
@@ -112,16 +112,16 @@
       </div>
 
       <nav class="nav-list" id="nav-list">
-        <button class="nav-item active" data-route="dashboard"><span>Command Center</span></button>
-        <button class="nav-item" data-route="daily-pulse"><span>Daily Pulse</span><em class="nav-tag">30s</em></button>
-        <button class="nav-item" data-route="mocks"><span>Mock Intelligence</span></button>
-        <button class="nav-item" data-route="errors"><span>Error Vault</span></button>
-        <button class="nav-item" data-route="analytics"><span>Performance Twin</span></button>
+        <button class="nav-item active" data-route="dashboard"><span>Home Overview</span></button>
+        <button class="nav-item" data-route="daily-pulse"><span>Log Practice</span><em class="nav-tag">Smart</em></button>
+        <button class="nav-item" data-route="mocks"><span>Mock Tests</span></button>
+        <button class="nav-item" data-route="errors"><span>Mistake Tracker</span></button>
+        <button class="nav-item" data-route="analytics"><span>Smart Analytics</span></button>
         <button class="nav-item" data-route="analyst"><span>AI Analyst</span><em class="nav-tag ai">AI</em></button>
-        <button class="nav-item" data-route="ascent"><span>3D Arix Ascent</span><em class="nav-tag g3d">3D</em></button>
-        <button class="nav-item" data-route="vault"><span>3D Trophy Vault</span><em class="nav-tag gold">90</em></button>
+        <button class="nav-item" data-route="ascent"><span>3D Journey</span><em class="nav-tag g3d">3D</em></button>
+        <button class="nav-item" data-route="vault"><span>3D Trophies</span><em class="nav-tag gold">90</em></button>
         <button class="nav-item" data-route="reports"><span>Reports &amp; PDF</span></button>
-        <button class="nav-item" data-route="settings"><span>Blueprint &amp; Vault</span></button>
+        <button class="nav-item" data-route="settings"><span>Settings &amp; Backup</span></button>
       </nav>
 
       <div class="sidebar-footer">
@@ -145,15 +145,15 @@
         <div class="topbar-left">
           <button id="menu-toggle" class="icon-btn mobile-only" aria-label="Open menu">&#9776;</button>
           <div>
-            <h1 id="page-title" class="page-title">Command Center</h1>
+            <h1 id="page-title" class="page-title">Home Overview</h1>
             <div id="page-date" class="page-date">Loading local date...</div>
           </div>
         </div>
         <div class="topbar-actions">
           <span class="honest-badge" title="All metrics are strictly derived from self-reported records">Self-Reported Data</span>
-          <button class="btn btn-primary btn-sm" data-quick-route="daily-pulse">+ Log Questions</button>
+          <button class="btn btn-primary btn-sm" data-quick-route="daily-pulse">+ Log Practice &amp; Mistakes</button>
           <button class="btn btn-outline btn-sm" data-quick-route="mocks">+ Add Mock</button>
-          <button class="btn btn-outline btn-sm" data-quick-route="errors">+ Log Error</button>
+          <button class="btn btn-outline btn-sm" data-quick-route="errors">+ Quick Mistake</button>
         </div>
       </header>
 

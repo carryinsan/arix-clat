@@ -912,3 +912,240 @@ export function computeMockAutopsy(mock, sections, linkedErrors, allMocks) {
     strategic_flags: strategicFlags
   };
 }
+
+// ============================================================================
+// V8 SMART QUESTION-LEVEL & PLAIN-ENGLISH ANALYTICS ENGINE
+// ============================================================================
+export function computeV8QuestionAnalytics({
+  questionLogs = [],
+  sessions = [],
+  mocks = [],
+  errorLogs = [],
+  dailyLogs = []
+}) {
+  const qList = Array.isArray(questionLogs) ? questionLogs : [];
+  let totalCorrect = 0;
+  let totalWrong = 0;
+  let totalSkipped = 0;
+
+  const bySection = {
+    english: { label: 'English', total: 0, correct: 0, wrong: 0, skipped: 0, marks_lost: 0 },
+    legal: { label: 'Legal Reasoning', total: 0, correct: 0, wrong: 0, skipped: 0, marks_lost: 0 },
+    logical: { label: 'Logical Reasoning', total: 0, correct: 0, wrong: 0, skipped: 0, marks_lost: 0 },
+    qt: { label: 'Quantitative Techniques', total: 0, correct: 0, wrong: 0, skipped: 0, marks_lost: 0 },
+    gk: { label: 'Current Affairs & GK', total: 0, correct: 0, wrong: 0, skipped: 0, marks_lost: 0 }
+  };
+
+  const pairCounts = new Map();
+  const codeMarksLost = new Map();
+  const rightTimes = [];
+  const wrongTimes = [];
+  const weekdayStats = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => ({
+    day: d,
+    total: 0,
+    correct: 0,
+    wrong: 0
+  }));
+
+  for (const q of qList) {
+    const sec = String(q.section || '').toLowerCase();
+    const out = String(q.outcome || '').toLowerCase();
+    if (out === 'correct') totalCorrect++;
+    else if (out === 'wrong') totalWrong++;
+    else if (out === 'skipped') totalSkipped++;
+
+    if (bySection[sec]) {
+      bySection[sec].total++;
+      if (out === 'correct') bySection[sec].correct++;
+      else if (out === 'wrong') {
+        bySection[sec].wrong++;
+        bySection[sec].marks_lost = round2(bySection[sec].marks_lost + 1.25);
+      } else if (out === 'skipped') bySection[sec].skipped++;
+    }
+
+    if (q.time_seconds && Number(q.time_seconds) > 0) {
+      if (out === 'correct') rightTimes.push(Number(q.time_seconds));
+      else if (out === 'wrong') wrongTimes.push(Number(q.time_seconds));
+    }
+
+    if (out === 'wrong' && q.primary_error_code) {
+      const pCode = String(q.primary_error_code);
+      const prev = codeMarksLost.get(pCode) || { code: pCode, label: TAXONOMY_MAP[pCode]?.label || pCode, count: 0, marks_lost: 0 };
+      prev.count += 1;
+      prev.marks_lost = round2(prev.marks_lost + 1.25);
+      codeMarksLost.set(pCode, prev);
+
+      if (q.secondary_error_code) {
+        const sCode = String(q.secondary_error_code);
+        const key = `${pCode} + ${sCode}`;
+        const prevPair = pairCounts.get(key) || {
+          pair: key,
+          primary: pCode,
+          primary_label: TAXONOMY_MAP[pCode]?.label || pCode,
+          secondary: sCode,
+          secondary_label: TAXONOMY_MAP[sCode]?.label || sCode,
+          count: 0
+        };
+        prevPair.count += 1;
+        pairCounts.set(key, prevPair);
+      }
+    }
+
+    if (q.logged_date) {
+      const dt = new Date(`${String(q.logged_date).slice(0, 10)}T12:00:00Z`);
+      if (!Number.isNaN(dt.getTime())) {
+        const wd = weekdayStats[dt.getUTCDay()];
+        wd.total++;
+        if (out === 'correct') wd.correct++;
+        else if (out === 'wrong') wd.wrong++;
+      }
+    }
+  }
+
+  // Also include error_logs with primary + secondary pairs if logged outside question grid
+  for (const e of Array.isArray(errorLogs) ? errorLogs : []) {
+    if (e.question_log_id) continue; // already counted above
+    const cnt = Number(e.occurrence_count || 1);
+    const pCode = e.primary_error_code;
+    if (pCode) {
+      const prev = codeMarksLost.get(pCode) || { code: pCode, label: TAXONOMY_MAP[pCode]?.label || pCode, count: 0, marks_lost: 0 };
+      prev.count += cnt;
+      prev.marks_lost = round2(prev.marks_lost + cnt * 1.25);
+      codeMarksLost.set(pCode, prev);
+    }
+    if (pCode && e.secondary_error_code) {
+      const sCode = String(e.secondary_error_code);
+      const key = `${pCode} + ${sCode}`;
+      const prevPair = pairCounts.get(key) || {
+        pair: key,
+        primary: pCode,
+        primary_label: TAXONOMY_MAP[pCode]?.label || pCode,
+        secondary: sCode,
+        secondary_label: TAXONOMY_MAP[sCode]?.label || sCode,
+        count: 0
+      };
+      prevPair.count += cnt;
+      pairCounts.set(key, prevPair);
+    }
+  }
+
+  const totalLogged = totalCorrect + totalWrong + totalSkipped;
+  const totalAttempted = totalCorrect + totalWrong;
+  const questionAccuracyPct = totalAttempted > 0 ? round2((totalCorrect / totalAttempted) * 100) : null;
+  const netScoreEquivalent = round2(totalCorrect * 1.0 - totalWrong * 0.25);
+  const totalMarksLost = round2(totalWrong * 1.25);
+
+  // Skip discipline & guessing health
+  const wrongShareOfMissed = totalWrong + totalSkipped > 0 ? round2((totalWrong / (totalWrong + totalSkipped)) * 100) : null;
+  let skipVerdict = 'Log questions to measure your skipping vs. guessing habit.';
+  let skipStatus = 'neutral';
+  if (totalLogged >= 5) {
+    if (totalWrong > totalSkipped * 3 && (questionAccuracyPct ?? 100) < 75) {
+      skipVerdict = 'You may be guessing too often on tricky questions. Skipping unsure ones saves -0.25 negative marks.';
+      skipStatus = 'warning';
+    } else if (totalSkipped > totalAttempted * 0.45) {
+      skipVerdict = 'You are playing very safe and skipping many questions. Try attempting moderate-confidence questions.';
+      skipStatus = 'watch';
+    } else {
+      skipVerdict = 'Healthy balance between attempting and skipping — your negative marking is well controlled.';
+      skipStatus = 'strong';
+    }
+  }
+
+  // Section Readiness Meter (0-100)
+  const sectionReadiness = Object.entries(bySection).map(([key, s]) => {
+    const att = s.correct + s.wrong;
+    const acc = att > 0 ? round2((s.correct / att) * 100) : null;
+    const volumeFactor = Math.min(1, s.total / 40);
+    const readiness = acc !== null ? Math.round(acc * 0.75 + volumeFactor * 25) : 0;
+    const status = s.total === 0 ? 'Not Logged' : readiness >= 78 ? 'Strong' : readiness >= 58 ? 'Building' : 'Needs Focus';
+    return { key, ...s, accuracy_pct: acc, readiness_score: readiness, status };
+  });
+
+  // Time speed insight
+  const avgRightSec = rightTimes.length ? round2(mean(rightTimes)) : null;
+  const avgWrongSec = wrongTimes.length ? round2(mean(wrongTimes)) : null;
+  let speedInsight = 'Optional: add seconds per question to spot whether mistakes come from rushing or overthinking.';
+  if (avgRightSec !== null && avgWrongSec !== null) {
+    if (avgWrongSec < avgRightSec * 0.8) {
+      speedInsight = `Your wrong answers average ${avgWrongSec}s vs ${avgRightSec}s on right answers — you may be rushing mistakes.`;
+    } else if (avgWrongSec > avgRightSec * 1.25) {
+      speedInsight = `Your wrong answers average ${avgWrongSec}s vs ${avgRightSec}s on right answers — you may be getting stuck and overthinking.`;
+    } else {
+      speedInsight = `Balanced pacing: ${avgRightSec}s on right answers vs ${avgWrongSec}s on wrong answers.`;
+    }
+  }
+
+  // Best & weakest weekday
+  const weekdayBreakdown = weekdayStats.map((w) => {
+    const att = w.correct + w.wrong;
+    return { ...w, accuracy_pct: att > 0 ? round2((w.correct / att) * 100) : null };
+  });
+  const activeDays = weekdayBreakdown.filter((w) => w.total > 0);
+  const bestDay = activeDays.length ? [...activeDays].sort((a, b) => (b.accuracy_pct ?? 0) - (a.accuracy_pct ?? 0))[0] : null;
+
+  const topMarksLostCodes = [...codeMarksLost.values()].sort((a, b) => b.marks_lost - a.marks_lost).slice(0, 8);
+  const topErrorPairs = [...pairCounts.values()].sort((a, b) => b.count - a.count).slice(0, 6);
+
+  // Plain-English Top 3 Action Focus
+  const actionFocus = [];
+  if (topMarksLostCodes.length) {
+    const top = topMarksLostCodes[0];
+    actionFocus.push({
+      title: `Fix ${top.code} (${top.label})`,
+      impact: `Up to +${top.marks_lost} marks recoverable`,
+      detail: `This single mistake happened ${top.count} time(s). Fixing it gives your fastest score jump.`
+    });
+  }
+  const weakest = sectionReadiness.filter((s) => s.total > 0).sort((a, b) => a.readiness_score - b.readiness_score)[0];
+  if (weakest && weakest.readiness_score < 78) {
+    actionFocus.push({
+      title: `Strengthen ${weakest.label}`,
+      impact: `${weakest.accuracy_pct ?? 0}% accuracy across ${weakest.total} Qs`,
+      detail: `Do 1–2 focused practice passages in ${weakest.label} and mark every wrong answer's root cause.`
+    });
+  }
+  if (topErrorPairs.length) {
+    const pair = topErrorPairs[0];
+    actionFocus.push({
+      title: `Break the ${pair.pair} combo`,
+      impact: `Happened together ${pair.count}x`,
+      detail: `"${pair.primary_label}" often happens alongside "${pair.secondary_label}". Pause 3 seconds to double-check before locking your option.`
+    });
+  }
+  if (!actionFocus.length) {
+    actionFocus.push({
+      title: 'Log your first 10 questions in Smart Question Grid',
+      impact: 'Unlocks full marks-lost & readiness analytics',
+      detail: 'Mark each question Right, Wrong, or Skipped and tag Primary + Secondary reasons on wrong ones.'
+    });
+  }
+
+  return {
+    totals: {
+      logged_questions: totalLogged,
+      correct: totalCorrect,
+      wrong: totalWrong,
+      skipped: totalSkipped,
+      accuracy_pct: questionAccuracyPct,
+      net_score_equivalent: netScoreEquivalent,
+      total_marks_lost: totalMarksLost
+    },
+    skip_discipline: {
+      wrong_share_of_missed_pct: wrongShareOfMissed,
+      status: skipStatus,
+      verdict: skipVerdict
+    },
+    section_readiness: sectionReadiness,
+    top_marks_lost_codes: topMarksLostCodes,
+    top_error_pairs: topErrorPairs,
+    speed_insight: {
+      avg_right_seconds: avgRightSec,
+      avg_wrong_seconds: avgWrongSec,
+      summary: speedInsight
+    },
+    weekday_breakdown: weekdayBreakdown,
+    best_day: bestDay,
+    action_focus: actionFocus
+  };
+}

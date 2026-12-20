@@ -1,3 +1,8 @@
+## V8 Upgrade — Unified Question + Mistake Logging, Light Theme & Smart Analytics
+- **Existing Supabase database?** Run `supabase_v8_patch.sql` ONCE in Supabase SQL Editor.
+- **Brand new Supabase database?** Run `supabase_schema.sql` ONCE in Supabase SQL Editor.
+- **Vercel deployment**: Push all files at the repository root and deploy (zero Vercel environment variables required).
+
 # ArixCLAT V7 — Personal CLAT 2028 Performance Intelligence
 
 ## 2-Step Zero-Env Deployment (GitHub + Vercel + Supabase)

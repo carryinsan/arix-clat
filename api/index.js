@@ -14,7 +14,8 @@ import {
   computeMockAutopsy,
   computeWeeklyDiscovery,
   computePersonalRecords,
-  computeJourneyArchive
+  computeJourneyArchive,
+  computeV8QuestionAnalytics
 } from './_lib/analytics.js';
 import {
   XP_ECONOMY,
@@ -27,6 +28,7 @@ import {
   validateSessionInput,
   validateMockInput,
   validateErrorInput,
+  validateQuestionItems,
   cleanText,
   clampInt,
   clampFloat
@@ -76,6 +78,7 @@ const USER_SCOPED_TABLES = new Set([
   'exam_blueprints',
   'daily_logs',
   'study_sessions',
+  'question_logs',
   'section_performance',
   'mocks',
   'mock_results',
@@ -544,7 +547,8 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       monthlyReports,
       auditRecords,
       claimedRows,
-      masteryRecords
+      masteryRecords,
+      questionLogs
     ] = await Promise.all([
       getPrimaryProfile(),
       getActiveBlueprint(),
@@ -560,7 +564,8 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       db.select('monthly_reports', 'order=created_at.desc&limit=24'),
       db.select('audit_records', 'order=created_at.desc&limit=80'),
       db.select('app_state_store', 'namespace=eq.weekly_claims&limit=200').catch(() => []),
-      db.select('mastery_records', 'order=created_at.desc&limit=500').catch(() => [])
+      db.select('mastery_records', 'order=created_at.desc&limit=500').catch(() => []),
+      db.select('question_logs', 'order=created_at.desc&limit=1000').catch(() => [])
     ]);
 
     const claimedMissions = (claimedRows || []).map((r) => r.state_key);
@@ -659,6 +664,10 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
     const safeProfile = { ...profile };
     const pinProtected = Boolean(safeProfile.pin_hash);
     safeProfile.account_email = userEmail || '';
+    const rawMeta = safeProfile.metadata && typeof safeProfile.metadata === 'object' ? { ...safeProfile.metadata } : {};
+    safeProfile.has_custom_groq_key = Boolean(rawMeta.custom_groq_key);
+    delete rawMeta.custom_groq_key;
+    safeProfile.metadata = rawMeta;
     delete safeProfile.pin_hash;
     safeProfile.pin_protected = pinProtected;
     safeProfile.visual_mode =
@@ -672,6 +681,7 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       blueprint,
       daily_logs: dailyLogs,
       sessions,
+      question_logs: questionLogs.slice(0, 500),
       section_performance: sectionPerformance,
       mocks: mocksWithSections,
       error_logs: errorLogs,
@@ -688,7 +698,8 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
         twin,
         weekly_discovery: weeklyDiscovery,
         personal_records: personalRecords,
-        journey_archive: journeyArchive
+        journey_archive: journeyArchive,
+        question_analytics: computeV8QuestionAnalytics({ questionLogs, sessions, mocks, errorLogs, dailyLogs })
       },
       gamification,
       taxonomy: {
@@ -874,11 +885,22 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
         return sendJson(res, 200, state);
       }
 
-      // 2. DAILY PULSE SESSIONS (Create / Edit / Delete)
+      // 2. DAILY PULSE SESSIONS + UNIFIED SMART QUESTION & ERROR LOGGING (V8)
       if (pathname === '/api/sessions' && method === 'POST') {
         const body = await parseBody(req);
         const bp = await getActiveBlueprint();
         const allowedSecs = (bp.sections || []).map((s) => s.key);
+
+        let validatedQuestions = [];
+        if (Array.isArray(body.questions) && body.questions.length > 0) {
+          const qCheck = validateQuestionItems(body.questions, tz, allowedSecs);
+          if (!qCheck.valid) return sendJson(res, 400, { error: qCheck.errors.join(' ') });
+          validatedQuestions = qCheck.items;
+          body.section_counts = qCheck.sectionCounts;
+          body.section_accuracy = qCheck.sectionAccuracy;
+          body.count_unit = 'questions';
+        }
+
         const check = validateSessionInput(body, tz, allowedSecs);
         if (!check.valid) return sendJson(res, 400, { error: check.errors.join(' ') });
         const d = check.data;
@@ -926,12 +948,71 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
               : `Logged ${d.total_questions} Qs (${d.session_label})`
         });
 
-        await logAudit('study_session', sessionRow?.id, 'create', `Logged ${d.total_questions} Qs / ${d.metadata?.sets_completed || 0} sets (${d.session_label}) on ${d.log_date}`);
+        let questionsLogged = 0;
+        let errorsAutoLogged = 0;
+        if (validatedQuestions.length > 0 && sessionRow?.id) {
+          for (const q of validatedQuestions) {
+            const qInserted = await db.insert('question_logs', {
+              session_id: sessionRow.id,
+              logged_date: d.log_date,
+              section: q.section,
+              source_name: q.source_name || d.session_label || 'Practice Set',
+              question_number: q.question_number,
+              outcome: q.outcome,
+              time_seconds: q.time_seconds,
+              primary_error_code: q.primary_error_code,
+              secondary_error_code: q.secondary_error_code,
+              root_cause: q.root_cause,
+              notes: q.notes
+            });
+            const qRow = Array.isArray(qInserted) ? qInserted[0] : qInserted;
+            questionsLogged++;
+
+            if (q.outcome === 'wrong' && q.primary_error_code) {
+              const errInserted = await db.insert('error_logs', {
+                error_date: d.log_date,
+                section: q.section,
+                question_ref: `Q${q.question_number}`,
+                outcome: 'Wrong',
+                primary_error_code: q.primary_error_code,
+                secondary_error_code: q.secondary_error_code || null,
+                root_cause: q.root_cause || 'Not sure',
+                occurrence_count: 1,
+                status: 'New',
+                notes: q.notes || `Q${q.question_number} · ${q.source_name || d.session_label}`,
+                session_id: sessionRow.id,
+                question_log_id: qRow?.id || null,
+                question_number: q.question_number,
+                source_name: q.source_name || d.session_label || 'Practice Set'
+              });
+              const errRow = Array.isArray(errInserted) ? errInserted[0] : errInserted;
+              if (errRow?.id && qRow?.id) {
+                await db.update('question_logs', `id=eq.${qRow.id}`, { error_log_id: errRow.id }).catch(() => {});
+                await db.insert('error_occurrences', {
+                  error_log_id: errRow.id,
+                  occurred_on: d.log_date,
+                  source_name: q.source_name || d.session_label || 'Practice Set',
+                  note: q.notes || `Q${q.question_number}`
+                }, { returning: false }).catch(() => {});
+              }
+              errorsAutoLogged++;
+            }
+          }
+        }
+
+        await logAudit(
+          'study_session',
+          sessionRow?.id,
+          'create',
+          `Logged ${d.total_questions} Qs / ${d.metadata?.sets_completed || 0} sets (${d.session_label}) on ${d.log_date}${errorsAutoLogged ? ` + ${errorsAutoLogged} linked mistake(s)` : ''}`
+        );
         await redis.invalidateAnalyticsCache();
 
         return sendJson(res, 201, {
           session: sessionRow,
           daily_log: dailyRow,
+          questions_logged: questionsLogged,
+          errors_auto_logged: errorsAutoLogged,
           reward: xpRes
         });
       }
@@ -1381,7 +1462,7 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
             .slice(0, 10)
         };
 
-        const aiRes = await runAnalystQuery({ question, mode, telemetry: compactTelemetry, deadlineMs: requestDeadlineMs });
+        const aiRes = await runAnalystQuery({ question, mode, telemetry: compactTelemetry, customApiKey: auth.profile?.metadata?.custom_groq_key || '', deadlineMs: requestDeadlineMs });
 
         let reward = null;
         if (mode === 'weekly_briefing') {
@@ -1572,6 +1653,10 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
         }
 
         // Persist explicit 3-tier visual_mode ('immersive' | 'standard' | 'reduced_motion') in profile.metadata
+        if (body.custom_groq_key !== undefined) {
+          const cleanKey = cleanText(body.custom_groq_key, 128);
+          patch.metadata = { ...(patch.metadata || auth.profile.metadata || {}), custom_groq_key: cleanKey || null };
+        }
         if (body.visual_mode && ['immersive', 'standard', 'reduced_motion'].includes(body.visual_mode)) {
           patch.metadata = {
             ...(auth.profile.metadata || {}),
@@ -1681,9 +1766,9 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
 
         return sendJson(res, 200, {
           exported_at: new Date().toISOString(),
-          version: 'arixclat-7.0',
+          version: 'arixclat-8.0',
           data: {
-            backup_version: '7.0',
+            backup_version: '8.0',
             backup_id: `bk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
             profile: safeProf,
             blueprint,
@@ -1702,7 +1787,8 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
             xp_transactions: await db.select('xp_transactions', 'order=created_at.asc&limit=5000').catch(() => []),
             mastery_records: await db.select('mastery_records', 'order=created_at.asc&limit=2000').catch(() => []),
             weekly_claims: await db.select('app_state_store', 'namespace=eq.weekly_claims&limit=500').catch(() => []),
-            error_occurrences: await db.select('error_occurrences', 'order=created_at.asc&limit=5000').catch(() => [])
+            error_occurrences: await db.select('error_occurrences', 'order=created_at.asc&limit=5000').catch(() => []),
+            question_logs: await db.select('question_logs', 'order=created_at.asc&limit=5000').catch(() => [])
           }
         });
       }

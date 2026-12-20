@@ -24,8 +24,8 @@ function makeChart(canvasId, config) {
   return chart;
 }
 
-const commonGrid = { color: 'rgba(148,163,184,0.12)' };
-const commonTick = { color: '#94a3b8', font: { family: "'JetBrains Mono', monospace", size: 11 } };
+const commonGrid = { color: 'rgba(15,23,42,0.08)' };
+const commonTick = { color: '#475569', font: { family: "'IBM Plex Mono', monospace", size: 11 } };
 
 export function renderTrajectoryChart(canvasId, mocks) {
   const sorted = [...mocks].sort((a, b) => String(a.mock_date).localeCompare(String(b.mock_date)));
@@ -41,8 +41,8 @@ export function renderTrajectoryChart(canvasId, mocks) {
         {
           label: 'Net Score',
           data: scores,
-          borderColor: '#22d3ee',
-          backgroundColor: 'rgba(34,211,238,0.15)',
+          borderColor: '#4f46e5',
+          backgroundColor: 'rgba(79,70,229,0.12)',
           fill: true,
           tension: 0.3,
           pointRadius: 4,
@@ -63,7 +63,7 @@ export function renderTrajectoryChart(canvasId, mocks) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      plugins: { legend: { labels: { color: '#cbd5e1', font: { size: 11 } } } },
+      plugins: { legend: { labels: { color: '#334155', font: { size: 11 } } } },
       scales: {
         x: { grid: commonGrid, ticks: commonTick },
         y: { grid: commonGrid, ticks: commonTick, beginAtZero: true }
@@ -95,7 +95,7 @@ export function renderErrorDistributionChart(canvasId, errorLogs) {
       responsive: true,
       maintainAspectRatio: false,
       cutout: '64%',
-      plugins: { legend: { position: 'right', labels: { color: '#cbd5e1', font: { size: 11 } } } }
+      plugins: { legend: { position: 'right', labels: { color: '#334155', font: { size: 11 } } } }
     }
   });
 }
@@ -117,7 +117,7 @@ export function renderBalanceChart(canvasId, balanceDetail) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      plugins: { legend: { labels: { color: '#cbd5e1' } } },
+      plugins: { legend: { labels: { color: '#334155' } } },
       scales: {
         x: { grid: commonGrid, ticks: commonTick },
         y: { grid: commonGrid, ticks: commonTick, beginAtZero: true, max: 60 }
@@ -148,14 +148,14 @@ export function renderSkillRadarChart(canvasId, dimensions) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      plugins: { legend: { labels: { color: '#cbd5e1' } } },
+      plugins: { legend: { labels: { color: '#334155' } } },
       scales: {
         r: {
           min: 0,
           max: 100,
           grid: { color: 'rgba(148,163,184,0.16)' },
           angleLines: { color: 'rgba(148,163,184,0.16)' },
-          pointLabels: { color: '#cbd5e1', font: { size: 11 } },
+          pointLabels: { color: '#334155', font: { size: 11 } },
           ticks: { display: false }
         }
       }

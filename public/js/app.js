@@ -34,16 +34,16 @@ const AVATAR_GLYPHS = {
 };
 
 const ROUTES = {
-  dashboard: { title: 'Command Center', render: renderDashboard },
-  'daily-pulse': { title: 'Daily Pulse · Quick Entry', render: renderDailyPulse },
-  mocks: { title: 'Mock Intelligence', render: renderMocks },
-  errors: { title: 'Error Intelligence & Vault', render: renderErrors },
-  analytics: { title: 'Performance Intelligence & Twin', render: renderAnalytics },
-  analyst: { title: 'AI Performance Analyst', render: renderAnalyst },
-  ascent: { title: '3D Arix Universe & Campaign', render: renderAscent },
-  vault: { title: '3D Hall of Fame & Reward Vault', render: renderVault },
-  reports: { title: 'Reports & Premium PDF', render: renderReports },
-  settings: { title: 'Blueprint, Goals & Vault Security', render: renderSettings }
+  dashboard: { title: 'Home Overview', render: renderDashboard },
+  'daily-pulse': { title: 'Log Practice & Mistakes', render: renderDailyPulse },
+  mocks: { title: 'Mock Tests', render: renderMocks },
+  errors: { title: 'Mistake Tracker', render: renderErrors },
+  analytics: { title: 'Smart Analytics', render: renderAnalytics },
+  analyst: { title: 'AI Analyst', render: renderAnalyst },
+  ascent: { title: '3D Journey', render: renderAscent },
+  vault: { title: '3D Trophies & Rewards', render: renderVault },
+  reports: { title: 'Reports & PDF', render: renderReports },
+  settings: { title: 'Settings & Backup', render: renderSettings }
 };
 
 let currentRoute = 'dashboard';

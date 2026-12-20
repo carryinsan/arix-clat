@@ -20,8 +20,27 @@ export function renderDashboard(root, state, app) {
     .map((s) => `${s.label.split(' ')[0]} ${Number(todayLog?.section_counts?.[s.key] || 0)}`)
     .join(' · ');
 
+  const v8qa = state.analytics?.question_analytics || { totals: { logged_questions: 0, correct: 0, wrong: 0, skipped: 0, accuracy_pct: null, total_marks_lost: 0 }, action_focus: [] };
+  const v8t = v8qa.totals;
+  const v8TopFocus = v8qa.action_focus?.[0] || null;
+
   root.innerHTML = `
     <div class="stack">
+      <div class="glass-card" style="background:linear-gradient(135deg,#ffffff 0%,#eef2ff 100%) !important;">
+        <div class="row-between" style="flex-wrap:wrap;gap:12px;">
+          <div>
+            <div class="kpi-label text-cyan">CONNECTED PRACTICE &amp; MISTAKE PULSE</div>
+            <h3 style="margin:3px 0;">${v8t.logged_questions > 0 ? `${v8t.logged_questions} Questions Marked · ${v8t.accuracy_pct ?? 0}% Accuracy · -${v8t.total_marks_lost} Marks Lost` : 'Mark Every Question & Auto-Log Mistakes Together'}</h3>
+            <p class="small muted">${v8TopFocus ? `Top Focus: <strong>${esc(v8TopFocus.title)}</strong> (${esc(v8TopFocus.impact)})` : 'Use Smart Question Grid to tap Right/Wrong/Skip and connect mistakes automatically across your entire app.'}</p>
+          </div>
+          <div class="row" style="gap:8px;">
+            <span class="badge badge-green mono">✓ ${v8t.correct} Right</span>
+            <span class="badge badge-red mono">✗ ${v8t.wrong} Wrong</span>
+            <span class="badge badge-gold mono">— ${v8t.skipped} Skip</span>
+            <button type="button" class="btn btn-primary btn-sm" data-quick-route="daily-pulse">+ Log Practice</button>
+          </div>
+        </div>
+      </div>
       ${
         consistency.return_to_ascent_needed
           ? `

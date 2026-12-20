@@ -40,6 +40,18 @@ export function renderAnalyst(root, state, app) {
           <button type="button" class="btn btn-outline btn-sm" id="btn-weekly-brief">Generate Weekly AI Briefing (+25 XP)</button>
           <button type="button" class="btn btn-gold btn-sm" id="btn-monthly-debrief">Generate Monthly AI Debrief (+50 XP)</button>
         </div>
+
+        <details style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(148,163,184,0.16);">
+          <summary class="small muted" style="cursor:pointer;">
+            Groq LLM Key Status: <strong style="color:${state.profile?.has_custom_groq_key ? '#4ade80' : '#38bdf8'};">${state.profile?.has_custom_groq_key ? 'Personal Key Connected (Llama 3.3 70B)' : 'Built-In Deterministic Engine Active (Add Free Groq Key for LLM Prose)'}</strong>
+          </summary>
+          <form id="groq-key-form" class="row" style="margin-top:10px;gap:8px;align-items:center;">
+            <input type="password" id="groq-key-input" placeholder="Paste free Groq API key (gsk_...) from console.groq.com/keys" style="flex:1;" autocomplete="off" />
+            <button type="submit" class="btn btn-primary btn-sm">Save Key</button>
+            ${state.profile?.has_custom_groq_key ? '<button type="button" id="groq-key-clear" class="btn btn-outline btn-sm">Clear</button>' : ''}
+          </form>
+          <p class="muted tiny" style="margin-top:6px;">Stored privately in your isolated account only (never exposed to browser or GitHub). Even without a key, the Built-In Deterministic Analyst Engine answers every query using your real telemetry.</p>
+        </details>
       </div>
 
       <div id="ai-output-card" class="glass-card hidden">
@@ -136,4 +148,30 @@ export function renderAnalyst(root, state, app) {
 
   document.getElementById('btn-weekly-brief')?.addEventListener('click', () => runQuery('weekly_briefing'));
   document.getElementById('btn-monthly-debrief')?.addEventListener('click', () => runQuery('monthly_debrief'));
+
+  document.getElementById('groq-key-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const key = document.getElementById('groq-key-input')?.value?.trim() || '';
+    if (!key.startsWith('gsk_')) {
+      app.toast('Groq API keys start with gsk_. Get a free key at console.groq.com/keys.', 'error');
+      return;
+    }
+    try {
+      await apiFetch('/api/profile', { method: 'PATCH', body: { custom_groq_key: key } });
+      app.toast('Personal Groq API key saved to your private vault!', 'gold');
+      await app.refreshState(true);
+    } catch (err) {
+      app.toast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('groq-key-clear')?.addEventListener('click', async () => {
+    try {
+      await apiFetch('/api/profile', { method: 'PATCH', body: { custom_groq_key: '' } });
+      app.toast('Personal Groq key removed. Built-in Deterministic Engine active.', 'info');
+      await app.refreshState(true);
+    } catch (err) {
+      app.toast(err.message, 'error');
+    }
+  });
 }

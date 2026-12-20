@@ -1,205 +1,231 @@
-// View 5: 5-Layer Personal Intelligence Twin + 12 Deterministic Dimensions + 12 Advanced Detectors + Personal Records
+// View 5: V8 Smart Analytics — Plain-English, Question-Connected, Deep CLAT Insights
 import { esc } from '../api.js';
-import { renderBalanceChart, renderSkillRadarChart, renderTrajectoryChart } from '../charts.js';
+import { renderTrajectoryChart, renderSectionBalanceChart } from '../charts.js';
 
-export function renderAnalytics(root, state) {
-  const { confidence, consistency, dimensions, detectors, twin, personal_records } = state.analytics;
-  const fiveLayers = twin.five_layers || [];
-  const rec = personal_records || {};
-
-  const metricCards = [
-    ['Practice Volume', `${dimensions.practice_volume} Qs`, `${dimensions.total_study_minutes} min${dimensions.sets_completed ? ` · ${dimensions.sets_completed} sets` : ''}`],
-    ['Attempt Accuracy', `${dimensions.attempt_accuracy}%`, 'Correct / Attempted'],
-    ['Attempt Rate', `${dimensions.attempt_rate}%`, 'Attempted / Available'],
-    ['Avg Net Score', `${dimensions.avg_net_score}`, `Latest: ${dimensions.latest_net_score}`],
-    ['Error Density', `${dimensions.error_density}`, 'Mistakes per 100 attempts'],
-    ['Repeat Error Rate', `${dimensions.repeat_error_rate}%`, 'Recurrence across vault'],
-    ['Score Consistency (SD)', dimensions.section_consistency_sd === null ? 'Not enough data' : `±${dimensions.section_consistency_sd}`, 'Comparable mocks only'],
-    ['Practice Balance', `${dimensions.practice_balance_score}/100`, 'Vs active blueprint'],
-    ['Efficiency', `${dimensions.efficiency}`, 'Marks or Qs per minute'],
-    ['Improvement Velocity', dimensions.improvement_velocity === null ? 'Not enough data' : `${dimensions.improvement_velocity >= 0 ? '+' : ''}${dimensions.improvement_velocity}`, 'Marks / comparable mock'],
-    ['Error Retention', dimensions.retention_pct === null ? 'Not enough data' : `${dimensions.retention_pct}%`, 'Verified non-reopened fixes'],
-    ['Execution Consistency', `${dimensions.execution_consistency_pct}%`, `${consistency.last_7_active_days}/${consistency.planned_days_per_week} planned days`]
-  ];
-
-  const layerBadgeClass = (layer) => {
-    if (layer === 'Activity Intelligence') return 'badge-cyan';
-    if (layer === 'Performance Intelligence') return 'badge-green';
-    if (layer === 'Error Intelligence') return 'badge-red';
-    if (layer === 'Strategy Intelligence') return 'badge-orange';
-    return 'badge-gold';
+export function renderAnalytics(root, state, app) {
+  const dims = state.analytics.dimensions;
+  const conf = state.analytics.confidence;
+  const cons = state.analytics.consistency;
+  const qa = state.analytics.question_analytics || {
+    totals: { logged_questions: 0, correct: 0, wrong: 0, skipped: 0, accuracy_pct: null, net_score_equivalent: 0, total_marks_lost: 0 },
+    skip_discipline: { verdict: 'Log questions to measure your skipping vs. guessing habit.', status: 'neutral' },
+    section_readiness: [],
+    top_marks_lost_codes: [],
+    top_error_pairs: [],
+    speed_insight: { avg_right_seconds: null, avg_wrong_seconds: null, summary: '' },
+    weekday_breakdown: [],
+    best_day: null,
+    action_focus: []
   };
+
+  const t = qa.totals;
+  const confBadge = conf.level === 'Strong' ? 'badge-green' : conf.level === 'Developing' ? 'badge-orange' : 'badge-red';
 
   root.innerHTML = `
     <div class="stack">
-      <!-- 5-Layer Personal Intelligence Twin Architecture -->
-      <div class="glass-card gold-border">
+      <!-- Top Plain-English Focus Banner -->
+      <div class="glass-card">
+        <div class="row-between" style="flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+          <div>
+            <div class="kpi-label text-cyan">YOUR SMART ANALYTICS</div>
+            <h2 style="font-size:21px;">Clear Insights From Your Questions, Mocks &amp; Mistakes</h2>
+            <p class="small muted">Every metric below is written in plain language and calculated directly from your logged practice, mocks, and mistakes.</p>
+          </div>
+          <span class="badge ${confBadge}">Data Reliability: ${esc(conf.level)}</span>
+        </div>
+
+        <div class="grid grid-3" style="gap:12px;">
+          ${(qa.action_focus || [])
+            .map(
+              (f, idx) => `
+              <div class="focus-card">
+                <div class="tiny" style="font-weight:700;color:#4338ca;text-transform:uppercase;">Priority #${idx + 1}</div>
+                <div style="font-weight:700;font-size:15px;margin:4px 0;color:#0f172a;">${esc(f.title)}</div>
+                <div class="badge badge-cyan tiny" style="margin-bottom:6px;">${esc(f.impact)}</div>
+                <p class="small muted">${esc(f.detail)}</p>
+              </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+
+      <!-- Question-Level Scorecard (V8) -->
+      <div class="grid grid-4" style="gap:12px;">
+        <div class="glass-card">
+          <div class="kpi-label">QUESTIONS MARKED</div>
+          <div class="kpi-value mono">${t.logged_questions}</div>
+          <p class="tiny muted"><span class="text-green">✓ ${t.correct} Right</span> · <span class="text-red">✗ ${t.wrong} Wrong</span> · <span class="text-gold">— ${t.skipped} Skipped</span></p>
+        </div>
+        <div class="glass-card">
+          <div class="kpi-label">QUESTION ACCURACY</div>
+          <div class="kpi-value mono">${t.accuracy_pct !== null ? `${t.accuracy_pct}%` : '—'}</div>
+          <p class="tiny muted">Percentage of attempted questions you got right. Aim for 80%+.</p>
+        </div>
+        <div class="glass-card">
+          <div class="kpi-label">MARKS LOST TO MISTAKES</div>
+          <div class="kpi-value mono text-red">-${t.total_marks_lost}</div>
+          <p class="tiny muted">Each wrong answer costs 1.25 marks (+1 missed &amp; -0.25 penalty).</p>
+        </div>
+        <div class="glass-card">
+          <div class="kpi-label">STUDY HABIT SCORE</div>
+          <div class="kpi-value mono text-cyan">${cons.weekly_consistency_pct}%</div>
+          <p class="tiny muted">${cons.total_active_days} active study day(s) · ${cons.rhythm_streak_days}-day streak.</p>
+        </div>
+      </div>
+
+      <!-- Section Readiness Meters (0-100) -->
+      <div class="glass-card">
         <div class="row-between" style="margin-bottom:12px;">
           <div>
-            <div class="kpi-label text-gold">THE 5-LAYER PERSONAL PERFORMANCE TWIN</div>
-            <h2 style="font-family:var(--font-display);font-size:20px;">Living Statistical Representation of Your CLAT Preparation</h2>
+            <h3>Section Readiness Meter (Out of 100)</h3>
+            <p class="tiny muted">Combines your question accuracy and practice volume in each CLAT section.</p>
           </div>
-          <span class="badge ${confidence.level === 'Strong' ? 'badge-green' : confidence.level === 'Developing' ? 'badge-orange' : 'badge-red'}">
-            Confidence: ${esc(confidence.level)} (${confidence.score}/100)
-          </span>
+          <button type="button" class="btn btn-primary btn-sm" id="ana-log-btn">+ Mark More Questions</button>
         </div>
-        <p class="small muted" style="margin-bottom:14px;">${esc(confidence.reason)}</p>
-
-        <!-- 5 Intelligence Layers -->
-        <div class="grid grid-5" style="margin-bottom:14px;">
-          ${fiveLayers
-            .map(
-              (l) => `
-            <div class="stepper-card" style="gap:5px;border-color:rgba(212,175,55,0.28);">
-              <div class="row-between">
-                <span class="mono text-gold" style="font-weight:800;font-size:13px;">LAYER ${esc(l.num)}</span>
-              </div>
-              <strong style="font-size:13px;">${esc(l.name)}</strong>
-              <p class="small muted" style="line-height:1.4;">${esc(l.summary)}</p>
-            </div>`
-            )
-            .join('')}
-        </div>
-
-        <!-- Twin Longitudinal Anchors -->
-        <div class="grid grid-3">
-          <div class="stepper-card">
-            <div class="kpi-label">STARTING ANCHOR</div>
-            <div class="small">${esc(twin.starting_anchor)}</div>
-          </div>
-          <div class="stepper-card">
-            <div class="kpi-label">CURRENT STANDING</div>
-            <div class="small text-cyan">${esc(twin.current_standing)}</div>
-          </div>
-          <div class="stepper-card">
-            <div class="kpi-label">SELF-VS-SELF TRAJECTORY</div>
-            <div class="small">${esc(twin.self_vs_self)}</div>
-          </div>
-          <div class="stepper-card">
-            <div class="kpi-label">MOST IMPROVED SECTION</div>
-            <div class="small text-green">
-              ${twin.most_improved_section ? `${esc(twin.most_improved_section.label)} (${twin.most_improved_section.delta >= 0 ? '+' : ''}${twin.most_improved_section.delta} marks)` : 'Needs 2+ comparable mocks'}
-            </div>
-          </div>
-          <div class="stepper-card">
-            <div class="kpi-label">ELIMINATED VS PERSISTENT ERRORS</div>
-            <div class="small">
-              <strong class="text-green">${twin.eliminated_errors_count}</strong> resolved ·
-              <strong class="text-red">${twin.persistent_risk_errors.length}</strong> recurring risk cluster(s)
-            </div>
-          </div>
-          <div class="stepper-card">
-            <div class="kpi-label">BEST MONTH (COMPOSITE)</div>
-            <div class="small text-gold">
-              ${twin.best_month ? `${esc(twin.best_month.month)} (${twin.best_month.questions} Qs, ${twin.best_month.active_days} active days)` : 'No monthly data yet'}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- My Personal Records (Self-vs-Self Benchmark) -->
-      <div class="glass-card">
-        <div class="section-heading">
-          <span>My Personal Records (Self-vs-Self Benchmark)</span>
-          <span class="badge badge-gold">Zero Public Leaderboards</span>
-        </div>
-        <div class="grid grid-3">
-          <div class="stepper-card"><div class="kpi-label">BEST MOCK SCORE</div><div class="mono text-gold" style="font-weight:700;">${esc(rec.best_mock || 'No mock yet')}</div></div>
-          <div class="stepper-card"><div class="kpi-label">BEST SECTION ACCURACY</div><div class="mono text-green" style="font-weight:700;">${esc(rec.best_section_accuracy || 'No section data yet')}</div></div>
-          <div class="stepper-card"><div class="kpi-label">HIGHEST 7-DAY VOLUME</div><div class="mono text-cyan" style="font-weight:700;">${esc(rec.highest_weekly_volume || '0 questions')}</div></div>
-          <div class="stepper-card"><div class="kpi-label">LONGEST SUSTAINABLE STREAK</div><div class="mono" style="font-weight:700;">${esc(rec.longest_sustainable_streak || '0 days')}</div></div>
-          <div class="stepper-card"><div class="kpi-label">MOST RESOLVED ERROR TYPE</div><div class="mono text-green" style="font-weight:700;">${esc(rec.most_resolved_error || 'None resolved yet')}</div></div>
-          <div class="stepper-card"><div class="kpi-label">BEST TIMED EFFICIENCY</div><div class="mono text-cyan" style="font-weight:700;">${esc(rec.best_timed_efficiency || 'Add section timings')}</div></div>
-        </div>
-      </div>
-
-      <!-- All 12 Deterministic Performance Dimensions -->
-      <div class="glass-card">
-        <div class="section-heading"><span>All 12 Deterministic Performance Dimensions</span></div>
-        <div class="grid grid-4">
-          ${metricCards
-            .map(
-              ([label, val, sub]) => `
-            <div class="stepper-card" style="gap:3px;">
-              <div class="kpi-label">${esc(label)}</div>
-              <div class="mono" style="font-size:21px;font-weight:700;color:var(--accent-cyan);">${esc(val)}</div>
-              <div class="small muted">${esc(sub)}</div>
-            </div>`
-            )
-            .join('')}
-        </div>
-      </div>
-
-      <!-- Charts: Balance, Skill Radar, Trajectory -->
-      <div class="grid grid-2">
-        <div class="glass-card">
-          <div class="section-heading"><span>Preparation Balance vs Blueprint</span></div>
-          <div style="height:240px;"><canvas id="an-balance-chart"></canvas></div>
-        </div>
-        <div class="glass-card">
-          <div class="section-heading"><span>Section Skill Radar (Accuracy %)</span></div>
-          <div style="height:240px;"><canvas id="an-radar-chart"></canvas></div>
-        </div>
-      </div>
-
-      <div class="glass-card">
-        <div class="section-heading"><span>Longitudinal Mock Trajectory</span></div>
-        <div style="height:230px;"><canvas id="an-traj-chart"></canvas></div>
-      </div>
-
-      <!-- All 12 Advanced Analytical Detectors -->
-      <div class="glass-card">
-        <div class="section-heading">
-          <span>${detectors.length} Advanced Intelligence Detectors</span>
-          <span class="small muted">Deterministic · Evidence-First</span>
-        </div>
-        <div class="grid grid-2">
-          ${detectors
-            .map(
-              (d) => `
-            <div class="stepper-card" style="gap:6px;">
-              <div class="row-between">
-                <div>
-                  ${d.layer ? `<span class="badge ${layerBadgeClass(d.layer)}" style="margin-bottom:4px;display:inline-block;">${esc(d.layer)}</span><br/>` : ''}
-                  <strong>${esc(d.title)}</strong>
-                </div>
-                <span class="badge ${
-                  d.status === 'alert'
-                    ? 'badge-red'
-                    : d.status === 'warning'
-                      ? 'badge-orange'
-                      : d.status === 'positive'
-                        ? 'badge-green'
-                        : 'badge-cyan'
-                }">${esc(d.status.toUpperCase())}</span>
-              </div>
-              <p class="small muted">${esc(d.summary)}</p>
-            </div>`
-            )
-            .join('')}
-        </div>
-      </div>
-
-      <!-- 90-Day Calendar Consistency Heatmap -->
-      <div class="glass-card">
-        <div class="section-heading">
-          <span>90-Day Preparation Consistency Heatmap</span>
-          <span class="small muted">Weekday Avg: ${consistency.weekday_avg_questions} Qs · Weekend Avg: ${consistency.weekend_avg_questions} Qs</span>
-        </div>
-        <div class="heatmap-grid">
-          ${consistency.calendar_heatmap
-            .map((cell) => {
-              const lvl =
-                cell.questions === 0 ? '' : cell.questions < 25 ? 'heat-1' : cell.questions < 60 ? 'heat-2' : cell.questions < 100 ? 'heat-3' : 'heat-4';
-              return `<div class="heat-cell ${lvl}" title="${esc(cell.date)}: ${cell.questions} questions"></div>`;
+        <div class="grid grid-5" style="gap:12px;">
+          ${(qa.section_readiness || [])
+            .map((s) => {
+              const color = s.status === 'Strong' ? '#059669' : s.status === 'Building' ? '#d97706' : s.status === 'Needs Focus' ? '#e11d48' : '#94a3b8';
+              const badge = s.status === 'Strong' ? 'badge-green' : s.status === 'Building' ? 'badge-orange' : s.status === 'Needs Focus' ? 'badge-red' : 'badge-cyan';
+              return `
+                <div class="stepper-card">
+                  <div class="row-between" style="margin-bottom:4px;">
+                    <strong class="small">${esc(s.label)}</strong>
+                    <span class="badge ${badge} tiny">${esc(s.status)}</span>
+                  </div>
+                  <div class="mono" style="font-size:20px;font-weight:700;color:${color};">${s.readiness_score}<span class="tiny muted">/100</span></div>
+                  <div class="readiness-track"><div class="readiness-fill" style="width:${s.readiness_score}%;background:${color};"></div></div>
+                  <div class="tiny muted">${s.total} Qs · Acc: ${s.accuracy_pct !== null ? `${s.accuracy_pct}%` : '—'}</div>
+                  <div class="tiny text-red">Lost: -${s.marks_lost} marks</div>
+                </div>`;
             })
             .join('')}
+        </div>
+      </div>
+
+      <!-- Marks Lost by Mistake Code + Primary & Secondary Mistake Combos -->
+      <div class="grid grid-2" style="gap:12px;">
+        <div class="glass-card">
+          <h3 style="margin-bottom:4px;">Biggest Mark-Loser Mistakes</h3>
+          <p class="tiny muted" style="margin-bottom:12px;">Fix the top 2 mistakes here to recover the most CLAT marks fastest.</p>
+          ${
+            qa.top_marks_lost_codes.length
+              ? `<div class="stack" style="gap:8px;">
+                  ${qa.top_marks_lost_codes
+                    .map(
+                      (c) => `
+                      <div class="stepper-card row-between">
+                        <div>
+                          <strong class="mono">${esc(c.code)}</strong> — <span>${esc(c.label)}</span>
+                          <div class="tiny muted">Happened ${c.count} time(s)</div>
+                        </div>
+                        <span class="badge badge-red mono">-${c.marks_lost} marks</span>
+                      </div>`
+                    )
+                    .join('')}
+                </div>`
+              : '<p class="small muted">No mistakes tagged yet. Mark wrong questions in Log Practice to see which mistakes cost you the most marks.</p>'
+          }
+        </div>
+
+        <div class="glass-card">
+          <h3 style="margin-bottom:4px;">Mistake Combos (Primary + Secondary)</h3>
+          <p class="tiny muted" style="margin-bottom:12px;">Shows which two reasons happen together most often on the same question.</p>
+          ${
+            qa.top_error_pairs.length
+              ? `<div class="stack" style="gap:8px;">
+                  ${qa.top_error_pairs
+                    .map(
+                      (p) => `
+                      <div class="stepper-card">
+                        <div class="row-between">
+                          <strong class="mono text-purple">${esc(p.pair)}</strong>
+                          <span class="badge badge-purple mono">${p.count}x together</span>
+                        </div>
+                        <div class="tiny muted" style="margin-top:4px;">${esc(p.primary_label)} + ${esc(p.secondary_label)}</div>
+                      </div>`
+                    )
+                    .join('')}
+                </div>`
+              : '<p class="small muted">Tag both a Primary and Secondary reason on wrong questions to uncover hidden mistake combos.</p>'
+          }
+        </div>
+      </div>
+
+      <!-- Skip Discipline, Speed Insight & Best Study Day -->
+      <div class="grid grid-3" style="gap:12px;">
+        <div class="glass-card">
+          <div class="kpi-label">SKIPPING VS. GUESSING HABIT</div>
+          <h3 style="margin:6px 0;">${qa.skip_discipline.status === 'strong' ? 'Well Balanced' : qa.skip_discipline.status === 'warning' ? 'High Guessing Risk' : qa.skip_discipline.status === 'watch' ? 'Very Cautious' : 'Needs More Data'}</h3>
+          <p class="small muted">${esc(qa.skip_discipline.verdict)}</p>
+        </div>
+
+        <div class="glass-card">
+          <div class="kpi-label">SPEED: RIGHT VS. WRONG ANSWERS</div>
+          <div class="row" style="gap:14px;margin:8px 0;">
+            <div><span class="tiny muted">Avg Right</span><div class="mono" style="font-size:18px;font-weight:700;color:#059669;">${qa.speed_insight.avg_right_seconds !== null ? `${qa.speed_insight.avg_right_seconds}s` : '—'}</div></div>
+            <div><span class="tiny muted">Avg Wrong</span><div class="mono" style="font-size:18px;font-weight:700;color:#e11d48;">${qa.speed_insight.avg_wrong_seconds !== null ? `${qa.speed_insight.avg_wrong_seconds}s` : '—'}</div></div>
+          </div>
+          <p class="tiny muted">${esc(qa.speed_insight.summary)}</p>
+        </div>
+
+        <div class="glass-card">
+          <div class="kpi-label">BEST PERFORMING DAY OF WEEK</div>
+          <div class="mono" style="font-size:20px;font-weight:700;margin:6px 0;color:#4f46e5;">
+            ${qa.best_day ? `${esc(qa.best_day.day)} (${qa.best_day.accuracy_pct ?? 0}% acc)` : 'Not enough days yet'}
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px;">
+            ${(qa.weekday_breakdown || [])
+              .map((w) => `<span class="badge ${w.total > 0 ? 'badge-cyan' : ''} tiny mono">${esc(w.day)}: ${w.total}</span>`)
+              .join('')}
+          </div>
+        </div>
+      </div>
+
+      <!-- Visual Charts: Mock Score Growth & Practice Balance -->
+      <div class="grid grid-2" style="gap:12px;">
+        <div class="glass-card">
+          <h3 style="margin-bottom:4px;">Mock Test Score Trend</h3>
+          <p class="tiny muted" style="margin-bottom:10px;">Tracks your comparable full-length mock scores and accuracy over time.</p>
+          <div style="height:240px;"><canvas id="ana-traj-chart"></canvas></div>
+        </div>
+        <div class="glass-card">
+          <h3 style="margin-bottom:4px;">Practice Balance Across Sections</h3>
+          <p class="tiny muted" style="margin-bottom:10px;">Shows whether you are giving enough time to all 5 CLAT sections.</p>
+          <div style="height:240px;"><canvas id="ana-bal-chart"></canvas></div>
+        </div>
+      </div>
+
+      <!-- Plain-English Core Numbers -->
+      <div class="glass-card">
+        <h3 style="margin-bottom:10px;">Key Preparation Numbers (Plain English)</h3>
+        <div class="grid grid-4" style="gap:10px;">
+          <div class="stepper-card">
+            <div class="tiny muted">Mock Average Score</div>
+            <div class="mono" style="font-size:18px;font-weight:700;">${dims.mock_average_score ?? '—'}</div>
+            <div class="tiny muted">Average across comparable full mocks.</div>
+          </div>
+          <div class="stepper-card">
+            <div class="tiny muted">Score Growth Speed</div>
+            <div class="mono" style="font-size:18px;font-weight:700;">${dims.improvement_velocity > 0 ? `+${dims.improvement_velocity}` : dims.improvement_velocity ?? 0}</div>
+            <div class="tiny muted">Average marks gained per mock.</div>
+          </div>
+          <div class="stepper-card">
+            <div class="tiny muted">Repeat Mistake Rate</div>
+            <div class="mono" style="font-size:18px;font-weight:700;">${dims.error_recurrence_rate ?? 0}%</div>
+            <div class="tiny muted">Lower is better — means you fix mistakes permanently.</div>
+          </div>
+          <div class="stepper-card">
+            <div class="tiny muted">Practice Balance Score</div>
+            <div class="mono" style="font-size:18px;font-weight:700;">${dims.practice_balance_score ?? 0}/100</div>
+            <div class="tiny muted">Higher means all 5 sections get fair practice.</div>
+          </div>
         </div>
       </div>
     </div>
   `;
 
-  renderBalanceChart('an-balance-chart', dimensions.practice_balance_detail || []);
-  renderSkillRadarChart('an-radar-chart', dimensions);
-  renderTrajectoryChart('an-traj-chart', state.mocks);
+  document.getElementById('ana-log-btn')?.addEventListener('click', () => app.navigate('daily-pulse'));
+  renderTrajectoryChart('ana-traj-chart', state.mocks || []);
+  renderSectionBalanceChart('ana-bal-chart', state.daily_logs || [], state.blueprint);
 }
