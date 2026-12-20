@@ -271,7 +271,7 @@ export function computeCoreStage({ level, masteryPoints, completedRealms }) {
   return { stage: 1, name: 'Origin Energy Sphere', color: '#3b82f6', secondary: '#38bdf8', description: 'Initial sanctuary core awaiting your first milestones.' };
 }
 
-export function computeMasteryPoints({ mocks, errorLogs, dimensions, consistency }) {
+export function computeMasteryPoints({ mocks, errorLogs, dimensions, consistency, masteryRecords = [] }) {
   const fullMocks = mocks.filter((m) => m.mock_type === 'full');
   let mastery = 0;
   if (mocks.length >= 3 && dimensions.attempt_accuracy >= 70) mastery += Math.round((dimensions.attempt_accuracy - 65) * 4);
@@ -281,7 +281,9 @@ export function computeMasteryPoints({ mocks, errorLogs, dimensions, consistency
   if (fullMocks.length >= 4 && dimensions.section_consistency_sd <= 6) mastery += 60;
   if (dimensions.practice_volume >= 300 && dimensions.practice_balance_score >= 75) mastery += 40;
   if (consistency.total_active_days >= 20 && consistency.monthly_rhythm_pct >= 75) mastery += 35;
-  return Math.max(0, mastery);
+  const ledgerPts = (masteryRecords || []).reduce((s, r) => s + Number(r.points || 0), 0);
+  mastery += ledgerPts;
+  return Math.max(0, Math.round(mastery));
 }
 
 export function buildAchievementCatalog() {
@@ -439,6 +441,7 @@ export function evaluateGamificationState({
   dimensions,
   consistency,
   claimedMissions = [],
+  masteryRecords = [],
   refDate = new Date()
 }) {
   const tz = profile?.timezone || 'Asia/Kolkata';
@@ -462,7 +465,7 @@ export function evaluateGamificationState({
     errSecs.add(e.section);
   }
 
-  const masteryPoints = computeMasteryPoints({ mocks, errorLogs, dimensions, consistency });
+  const masteryPoints = computeMasteryPoints({ mocks, errorLogs, dimensions, consistency, masteryRecords });
 
   const ctx = {
     activeDays: consistency.total_active_days,

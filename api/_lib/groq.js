@@ -1,4 +1,4 @@
-// 3-Key Rotating Groq AI Performance Analyst with Automatic Failover
+// 3-Key Rotating Groq AI Performance Analyst with Shared Execution Deadline (Vercel 10s Safe)
 import { CONFIG } from './config.js';
 
 let keyCursor = 0;
@@ -19,9 +19,9 @@ Structure every insight clearly using:
 
 Tone: Direct, analytical, intellectually honest, concise, zero sugarcoating, zero motivational fluff.`;
 
-async function callGroqWithKey(apiKey, model, messages, maxTokens = 900) {
+async function callGroqWithKey(apiKey, model, messages, timeoutMs = 4000, maxTokens = 850) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8500);
+  const timeout = setTimeout(() => controller.abort(), Math.max(1200, timeoutMs));
   try {
     const res = await fetch(CONFIG.groq.apiUrl, {
       method: 'POST',
@@ -51,7 +51,7 @@ async function callGroqWithKey(apiKey, model, messages, maxTokens = 900) {
   }
 }
 
-export async function runAnalystQuery({ question, mode = 'qa', telemetry }) {
+export async function runAnalystQuery({ question, mode = 'qa', telemetry, deadlineMs = Date.now() + 7500 }) {
   const keys = CONFIG.groq.keys;
   if (!keys.length) {
     throw new Error('AI Analyst keys are not configured on the server.');
@@ -76,12 +76,18 @@ export async function runAnalystQuery({ question, mode = 'qa', telemetry }) {
   keyCursor = (keyCursor + 1) % keys.length;
 
   let lastError = null;
-  // Rotate through all 3 keys on primary model, then fallback model if needed
+  // Shared execution deadline: never exceed Vercel's 10s serverless budget across retries
   for (const model of [CONFIG.groq.primaryModel, CONFIG.groq.fallbackModel]) {
     for (let offset = 0; offset < keys.length; offset++) {
+      const remaining = deadlineMs - Date.now();
+      if (remaining < 1400) {
+        lastError = lastError || new Error('Execution deadline reached before retry');
+        break;
+      }
+      const perAttemptTimeout = Math.min(4200, remaining - 500);
       const idx = (startIndex + offset) % keys.length;
       try {
-        const result = await callGroqWithKey(keys[idx], model, messages);
+        const result = await callGroqWithKey(keys[idx], model, messages, perAttemptTimeout);
         return {
           ...result,
           keySlot: idx + 1,
@@ -89,12 +95,12 @@ export async function runAnalystQuery({ question, mode = 'qa', telemetry }) {
         };
       } catch (err) {
         lastError = err;
-        // Continue to next key on 429 rate limit, 401, 5xx, or timeout
       }
     }
+    if (deadlineMs - Date.now() < 1400) break;
   }
 
   throw new Error(
-    `AI Analyst temporarily unavailable across all configured endpoints (${lastError?.message || 'timeout'}). Deterministic analytics remain 100% active.`
+    `AI Analyst temporarily unavailable within execution budget (${lastError?.message || 'timeout'}). Deterministic analytics remain 100% active.`
   );
 }

@@ -1,7 +1,17 @@
 // View 8: The Prestige Hall — 3D Hall of Fame (6 Rooms + Evolving Signature Trophy),
-// Prestige Profile Styles (Classic/Prestige/Mythic), Shareable HD PNG Achievement Cards, Personal Records & 90 Achievements
+// Prestige Identity (Avatar Sigils, Equipped Titles, Pinned 3-Badge Showcase, Classic/Prestige/Mythic Styles),
+// Shareable HD PNG Achievement Cards, Personal Records & 90 Achievements
 import { esc, apiFetch } from '../api.js';
 import { mountTrophyRoom, cleanup3DScenes, downloadAchievementCardPNG } from '../scene3d.js';
+
+const AVATAR_SIGILS = [
+  { code: 'A', label: 'Arix Core', glyph: '◆' },
+  { code: 'SCALES', label: 'Lex Scales', glyph: '⚖' },
+  { code: 'APEX', label: 'Apex Crown', glyph: '♛' },
+  { code: 'STAR', label: 'Observatory', glyph: '✦' },
+  { code: 'FORGE', label: 'Crystal Forge', glyph: '❖' },
+  { code: 'SHIELD', label: 'Vanguard', glyph: '⬡' }
+];
 
 export function renderVault(root, state, app) {
   const gam = state.gamification;
@@ -16,29 +26,78 @@ export function renderVault(root, state, app) {
     }))
   ];
 
-  let activeItem = catalog[0]; // Start on Evolving Signature Trophy!
+  let activeItem = catalog[0]; // Start on Evolving Signature Trophy
   let activeRoom = 'all';
   let achFilter = 'All';
+
+  function getPinnedCodes() {
+    return Array.isArray(p.showcase_codes) ? p.showcase_codes.slice(0, 3) : [];
+  }
 
   function paint() {
     const roomItems = activeRoom === 'all' ? catalog : catalog.filter((i) => i.code === 'SIGNATURE_TROPHY' || i.room === activeRoom);
     const filteredAch = gam.achievements.filter((a) => achFilter === 'All' || a.category === achFilter);
     const prestigeStyle = p.prestige_style || 'prestige';
-    const featuredAch = gam.achievements.find((a) => a.unlocked && ['Mythic', 'Legendary', 'Epic'].includes(a.rarity)) || gam.achievements.find((a) => a.unlocked) || gam.achievements[0];
+    const pinnedCodes = getPinnedCodes();
+    const pinnedAchs = pinnedCodes
+      .map((code) => gam.achievements.find((a) => a.code === code && a.unlocked))
+      .filter(Boolean);
+    const activeAvatar = AVATAR_SIGILS.find((s) => s.code === (p.active_avatar || 'A')) || AVATAR_SIGILS[0];
+    const activeTitleItem = catalog.find((c) => c.code === p.active_title);
+    const displayTitle = activeTitleItem ? activeTitleItem.name.replace(/^Title:\s*/i, '') : gam.level.title;
+
+    const isEquipped =
+      (activeItem.type === 'Command Center Theme' && p.active_theme === activeItem.code) ||
+      (activeItem.type === 'Legendary Title' && p.active_title === activeItem.code);
 
     root.innerHTML = `
       <div class="stack">
         <!-- Prestige Identity Showcase Card (Privacy-Safe by Default) -->
-        <div class="glass-card ${prestigeStyle === 'mythic' ? 'rarity-mythic' : prestigeStyle === 'prestige' ? 'gold-border' : ''}">
-          <div class="row-between" style="margin-bottom:12px;">
-            <div>
-              <div class="kpi-label ${prestigeStyle === 'mythic' ? 'text-purple' : 'text-gold'}">THE PRESTIGE HALL · ${esc(prestigeStyle.toUpperCase())} STYLE · PRIVACY-SAFE PROFILE</div>
-              <h2 style="font-family:var(--font-display);font-size:24px;">${esc(p.aspirant_name)} — <span class="text-cyan">LVL ${gam.level.level} ${esc(gam.level.title.toUpperCase())}</span></h2>
-              <p class="small muted">Featured Achievement: <strong class="text-gold">${esc(featuredAch.name)}</strong> (${esc(featuredAch.rarity)}) · Private mock scores are never exposed on shareable cards.</p>
+        <div class="glass-card prestige-hero ${prestigeStyle === 'mythic' ? 'rarity-mythic' : prestigeStyle === 'prestige' ? 'gold-border' : ''}">
+          <div class="row-between" style="margin-bottom:14px;align-items:flex-start;">
+            <div class="row" style="gap:14px;align-items:center;">
+              <div class="prestige-avatar-orb" title="Equipped Avatar Sigil: ${esc(activeAvatar.label)}">${activeAvatar.glyph}</div>
+              <div>
+                <div class="kpi-label ${prestigeStyle === 'mythic' ? 'text-purple' : 'text-gold'}">THE PRESTIGE HALL · ${esc(prestigeStyle.toUpperCase())} STYLE · PRIVACY-SAFE PROFILE</div>
+                <h2 style="font-family:var(--font-display);font-size:24px;">${esc(p.aspirant_name)} — <span class="text-cyan">LVL ${gam.level.level} · ${esc(displayTitle.toUpperCase())}</span></h2>
+                <p class="small muted">Equipped Title: <strong class="text-gold">${esc(displayTitle)}</strong> · Avatar: <strong>${esc(activeAvatar.label)}</strong> · Private mock scores are never exposed on shareable cards.</p>
+              </div>
             </div>
             <div class="tab-bar">
               ${['classic', 'prestige', 'mythic']
                 .map((st) => `<button class="tab-btn ${prestigeStyle === st ? 'active' : ''}" data-prestige="${st}">${st[0].toUpperCase() + st.slice(1)}</button>`)
+                .join('')}
+            </div>
+          </div>
+
+          <!-- Avatar Sigil Selector -->
+          <div class="row" style="margin-bottom:14px;gap:8px;align-items:center;">
+            <span class="kpi-label" style="margin-right:4px;">AVATAR SIGIL:</span>
+            ${AVATAR_SIGILS.map(
+              (sig) => `<button class="chip-btn ${activeAvatar.code === sig.code ? 'active-gold' : ''}" data-equip-avatar="${esc(sig.code)}">${sig.glyph} ${esc(sig.label)}</button>`
+            ).join('')}
+          </div>
+
+          <!-- Pinned 3-Badge Achievement Showcase Strip -->
+          <div class="showcase-strip" style="margin-bottom:14px;">
+            <div class="kpi-label" style="margin-bottom:6px;">PINNED ACHIEVEMENT SHOWCASE (${pinnedAchs.length} / 3 SLOTS)</div>
+            <div class="grid grid-3" style="gap:10px;">
+              ${[0, 1, 2]
+                .map((slot) => {
+                  const a = pinnedAchs[slot];
+                  if (!a) {
+                    return `<div class="stepper-card showcase-slot-empty"><span class="small muted">Slot ${slot + 1} · Pin any unlocked achievement below</span></div>`;
+                  }
+                  return `
+                    <div class="stepper-card rarity-${a.rarity.toLowerCase()} showcase-slot-filled" style="padding:10px 12px;gap:4px;">
+                      <div class="row-between">
+                        <span class="badge ${a.rarity === 'Mythic' || a.rarity === 'Legendary' ? 'badge-gold' : a.rarity === 'Epic' ? 'badge-purple' : 'badge-cyan'}">${esc(a.rarity)}</span>
+                        <button class="link-btn small" data-pin-ach="${esc(a.code)}">Unpin</button>
+                      </div>
+                      <strong style="font-size:13.5px;">${esc(a.name)}</strong>
+                      <div class="small muted">${esc(a.description)}</div>
+                    </div>`;
+                })
                 .join('')}
             </div>
           </div>
@@ -56,21 +115,21 @@ export function renderVault(root, state, app) {
           <div class="glass-card glow" style="grid-column: span 2;">
             <div class="row-between" style="margin-bottom:8px;">
               <div>
-                <div class="kpi-label text-gold">3D HALL OF FAME</div>
+                <div class="kpi-label text-gold">3D HALL OF FAME · GLSL HOLOGRAPHIC STAGE</div>
                 <h3 style="font-family:var(--font-display);font-size:19px;">${esc(activeItem.name)}</h3>
                 <p class="small muted">${esc(activeItem.rarity)} ${esc(activeItem.type)} · ${esc(activeItem.unlock_hint)}</p>
               </div>
               <span class="badge ${activeItem.unlocked ? 'badge-green' : 'badge-purple'}">
-                ${activeItem.unlocked ? 'COLLECTED' : `${activeItem.cost_shards} Arix Shards`}
+                ${isEquipped ? 'EQUIPPED' : activeItem.unlocked ? 'COLLECTED' : `${activeItem.cost_shards} Arix Shards`}
               </span>
             </div>
 
             <div class="row" style="margin-bottom:8px;">
-              <button class="chip-btn ${activeRoom === 'all' ? 'active' : ''}" data-room="all">All Rooms</button>
-              ${gam.hall_rooms.map((rm) => `<button class="chip-btn" data-room="${esc(rm.id)}" style="${activeRoom === rm.id ? 'border-color:var(--accent-gold);color:var(--accent-gold);' : ''}">${esc(rm.name)}</button>`).join('')}
+              <button class="chip-btn ${activeRoom === 'all' ? 'active-gold' : ''}" data-room="all">All Rooms</button>
+              ${gam.hall_rooms.map((rm) => `<button class="chip-btn ${activeRoom === rm.id ? 'active-gold' : ''}" data-room="${esc(rm.id)}">${esc(rm.name)}</button>`).join('')}
             </div>
 
-            <div class="canvas-3d-wrap" style="height:310px;">
+            <div class="canvas-3d-wrap" style="height:320px;">
               <div id="trophy-3d-stage" style="width:100%;height:100%;"></div>
               <div class="canvas-3d-hud">
                 <span class="badge badge-cyan">Drag horizontally to inspect 360°</span>
@@ -79,8 +138,10 @@ export function renderVault(root, state, app) {
                     !activeItem.unlocked
                       ? `<button class="btn btn-gold btn-sm" id="claim-active-btn">Unlock (${activeItem.cost_shards} Shards)</button>`
                       : activeItem.type === 'Command Center Theme'
-                        ? `<button class="btn btn-primary btn-sm" id="equip-theme-btn">Equip Theme</button>`
-                        : `<button class="btn btn-gold btn-sm" id="share-trophy-card-btn">Download HD PNG Card</button>`
+                        ? `<button class="btn btn-primary btn-sm" id="equip-theme-btn">${p.active_theme === activeItem.code ? 'Theme Active' : 'Equip Theme'}</button>`
+                        : activeItem.type === 'Legendary Title'
+                          ? `<button class="btn btn-gold btn-sm" id="equip-title-btn">${p.active_title === activeItem.code ? 'Title Active' : 'Equip Title'}</button>`
+                          : `<button class="btn btn-gold btn-sm" id="share-trophy-card-btn">Download HD PNG Card</button>`
                   }
                 </div>
               </div>
@@ -101,7 +162,7 @@ export function renderVault(root, state, app) {
           </div>
         </div>
 
-        <!-- Collectible Trophies & Themes Grid -->
+        <!-- Collectible Trophies, Titles & Themes Grid -->
         <div class="glass-card">
           <div class="section-heading">
             <span>Reward Vault &amp; Hall Collectibles (Earned Only · Zero Loot Boxes)</span>
@@ -109,22 +170,25 @@ export function renderVault(root, state, app) {
           </div>
           <div class="grid grid-4">
             ${roomItems
-              .map(
-                (item) => `
-              <div class="stepper-card rarity-${item.rarity.toLowerCase()}" data-inspect-item="${esc(item.code)}" style="cursor:pointer;">
+              .map((item) => {
+                const eq =
+                  (item.type === 'Command Center Theme' && p.active_theme === item.code) ||
+                  (item.type === 'Legendary Title' && p.active_title === item.code);
+                return `
+              <div class="stepper-card rarity-${item.rarity.toLowerCase()} ${activeItem.code === item.code ? 'gold-border' : ''}" data-inspect-item="${esc(item.code)}" style="cursor:pointer;">
                 <div class="row-between">
                   <span class="badge ${item.rarity === 'Mythic' || item.rarity === 'Legendary' ? 'badge-gold' : item.rarity === 'Epic' ? 'badge-purple' : 'badge-cyan'}">${esc(item.rarity)}</span>
-                  <span class="mono small">${item.unlocked ? 'Owned' : `${item.cost_shards} Shards`}</span>
+                  <span class="mono small ${eq ? 'text-gold' : ''}">${eq ? 'Equipped' : item.unlocked ? 'Owned' : `${item.cost_shards} Shards`}</span>
                 </div>
                 <strong style="font-size:13.5px;">${esc(item.name)}</strong>
                 <div class="small muted">${esc(item.type)}</div>
-              </div>`
-              )
+              </div>`;
+              })
               .join('')}
           </div>
         </div>
 
-        <!-- 90-Achievement Universe with 1-Click Shareable HD PNG Cards -->
+        <!-- 90-Achievement Universe with Pin to Showcase + 1-Click Shareable HD PNG Cards -->
         <div class="glass-card">
           <div class="row-between" style="margin-bottom:12px;">
             <span class="section-heading" style="margin:0;">Achievement Showcase (${gam.achievements_summary.unlocked} / ${gam.achievements_summary.total})</span>
@@ -136,8 +200,9 @@ export function renderVault(root, state, app) {
           </div>
           <div class="grid grid-3">
             ${filteredAch
-              .map(
-                (a) => `
+              .map((a) => {
+                const isPinned = pinnedCodes.includes(a.code);
+                return `
               <div class="stepper-card ${a.unlocked ? `rarity-${a.rarity.toLowerCase()}` : ''}" style="opacity:${a.unlocked ? '1' : '0.6'};">
                 <div class="row-between">
                   <span class="badge ${a.unlocked ? 'badge-green' : ''}">${a.unlocked ? esc(a.rarity) : esc(a.category)}</span>
@@ -147,11 +212,14 @@ export function renderVault(root, state, app) {
                 <div class="small muted">${esc(a.description)}</div>
                 ${
                   a.unlocked
-                    ? `<button class="btn btn-outline btn-sm" data-download-card="${esc(a.code)}" style="margin-top:4px;">Download Shareable PNG Card</button>`
+                    ? `<div class="row" style="margin-top:6px;gap:6px;">
+                        <button class="btn ${isPinned ? 'btn-gold' : 'btn-outline'} btn-sm" data-pin-ach="${esc(a.code)}">${isPinned ? 'Pinned ★' : 'Pin to Showcase'}</button>
+                        <button class="btn btn-outline btn-sm" data-download-card="${esc(a.code)}">PNG Card</button>
+                      </div>`
                     : ''
                 }
-              </div>`
-              )
+              </div>`;
+              })
               .join('')}
           </div>
         </div>
@@ -166,6 +234,42 @@ export function renderVault(root, state, app) {
         await apiFetch('/api/profile', { method: 'PATCH', body: { prestige_style: btn.dataset.prestige } });
         app.toast(`Switched Prestige Style to ${btn.dataset.prestige}.`);
         await app.refreshState();
+      });
+    });
+
+    root.querySelectorAll('[data-equip-avatar]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await apiFetch('/api/profile', { method: 'PATCH', body: { active_avatar: btn.dataset.equipAvatar } });
+          app.toast('Equipped new Prestige Avatar Sigil!', 'gold');
+          await app.refreshState();
+        } catch (err) {
+          app.toast(err.message, 'error');
+        }
+      });
+    });
+
+    root.querySelectorAll('[data-pin-ach]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const code = btn.dataset.pinAch;
+        const current = getPinnedCodes();
+        let next;
+        if (current.includes(code)) {
+          next = current.filter((c) => c !== code);
+        } else {
+          if (current.length >= 3) {
+            app.toast('Showcase holds up to 3 achievements. Unpin one first.', 'error');
+            return;
+          }
+          next = [...current, code];
+        }
+        try {
+          await apiFetch('/api/profile', { method: 'PATCH', body: { showcase_codes: next } });
+          app.toast(current.includes(code) ? 'Removed from Showcase.' : 'Pinned to Prestige Showcase!', 'gold');
+          await app.refreshState();
+        } catch (err) {
+          app.toast(err.message, 'error');
+        }
       });
     });
 
@@ -203,7 +307,17 @@ export function renderVault(root, state, app) {
     document.getElementById('equip-theme-btn')?.addEventListener('click', async () => {
       try {
         await apiFetch('/api/profile', { method: 'PATCH', body: { active_theme: activeItem.code } });
-        app.toast(`Equipped ${activeItem.name}.`);
+        app.toast(`Equipped ${activeItem.name}.`, 'gold');
+        await app.refreshState();
+      } catch (err) {
+        app.toast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('equip-title-btn')?.addEventListener('click', async () => {
+      try {
+        await apiFetch('/api/profile', { method: 'PATCH', body: { active_title: activeItem.code } });
+        app.toast(`Equipped ${activeItem.name}!`, 'gold');
         await app.refreshState();
       } catch (err) {
         app.toast(err.message, 'error');
@@ -216,9 +330,10 @@ export function renderVault(root, state, app) {
         description: activeItem.unlock_hint,
         rarity: activeItem.rarity,
         level: gam.level.level,
-        rankTitle: gam.level.title,
+        rankTitle: displayTitle,
         aspirantName: p.aspirant_name,
-        achievementCode: activeItem.code,
+        unlockedCount: gam.achievements_summary.unlocked,
+        milestonesCount: gam.realms.filter((r) => r.milestone_completed).length,
         style: p.prestige_style || 'prestige'
       });
       app.toast('HD Shareable PNG Showcase Card downloaded!', 'gold');
@@ -233,9 +348,10 @@ export function renderVault(root, state, app) {
           description: ach.description,
           rarity: ach.rarity,
           level: gam.level.level,
-          rankTitle: gam.level.title,
+          rankTitle: displayTitle,
           aspirantName: p.aspirant_name,
-          achievementCode: ach.code,
+          unlockedCount: gam.achievements_summary.unlocked,
+          milestonesCount: gam.realms.filter((r) => r.milestone_completed).length,
           style: p.prestige_style || 'prestige'
         });
         app.toast(`Downloaded HD PNG Card for "${ach.name}"!`, 'gold');

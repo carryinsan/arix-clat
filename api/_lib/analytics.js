@@ -41,8 +41,32 @@ function round2(n) {
  * Strictly selects comparable mocks without EVER mixing full, mini, and sectional mocks
  * or mixing mocks with incompatible max_marks (>20% difference).
  */
-export function selectComparableMocks(mocks) {
+export function getMockComparabilitySignature(mock, resultsByMockId = null) {
+  const type = String(mock?.mock_type || 'full');
+  const bp = String(mock?.blueprint_id || 'clat-standard-120');
+  const maxM = Number(mock?.max_marks || 0);
+  const pos = Number(mock?.positive_mark ?? 1);
+  const neg = Number(mock?.negative_mark ?? 0.25);
+  let secSig = '';
+  if (resultsByMockId && mock?.id && resultsByMockId.has(mock.id)) {
+    secSig = resultsByMockId
+      .get(mock.id)
+      .map((r) => `${r.section_key}:${r.total_questions}`)
+      .sort()
+      .join(',');
+  }
+  return `${type}|${bp}|${maxM}|${pos}:${neg}|${secSig}`;
+}
+
+export function selectComparableMocks(mocks, mockResults = []) {
   const sorted = [...(mocks || [])].sort((a, b) => String(a.mock_date).localeCompare(String(b.mock_date)));
+  const resultsByMockId = new Map();
+  for (const r of mockResults || []) {
+    if (!r.mock_id) continue;
+    if (!resultsByMockId.has(r.mock_id)) resultsByMockId.set(r.mock_id, []);
+    resultsByMockId.get(r.mock_id).push(r);
+  }
+
   const byType = {
     full: sorted.filter((m) => m.mock_type === 'full'),
     mini: sorted.filter((m) => m.mock_type === 'mini'),
@@ -62,20 +86,20 @@ export function selectComparableMocks(mocks) {
   }
 
   if (!pool.length) {
-    return { type: null, mocks: [] };
+    return { type: null, signature: null, mocks: [], normalized_pct_avg: null };
   }
 
-  // Anchor comparability to the latest mock's max_marks (±20% tolerance) so 120-mark and 24-mark mocks never mix
-  const anchorMax = Number(pool[pool.length - 1].max_marks || 0);
-  const comparable =
-    anchorMax > 0
-      ? pool.filter((m) => {
-          const mm = Number(m.max_marks || 0);
-          return mm > 0 && Math.abs(mm - anchorMax) / anchorMax <= 0.2;
-        })
-      : pool;
+  // Exact comparability grouping: mock_type + blueprint_version + exact max_marks + marking scheme + section structure
+  const anchor = pool[pool.length - 1];
+  const anchorSig = getMockComparabilitySignature(anchor, resultsByMockId);
+  const comparable = pool.filter((m) => getMockComparabilitySignature(m, resultsByMockId) === anchorSig);
 
-  return { type: chosenType, mocks: comparable };
+  const normalizedPcts = pool
+    .filter((m) => Number(m.max_marks || 0) > 0)
+    .map((m) => (Number(m.net_score || 0) / Number(m.max_marks)) * 100);
+  const normalizedPctAvg = normalizedPcts.length ? round2(mean(normalizedPcts)) : null;
+
+  return { type: chosenType, signature: anchorSig, mocks: comparable, normalized_pct_avg: normalizedPctAvg };
 }
 
 export function computeEvidenceConfidence({ dailyLogs, mocks, errorLogs }) {
@@ -90,14 +114,19 @@ export function computeEvidenceConfidence({ dailyLogs, mocks, errorLogs }) {
   let score = 20;
   let reason = 'Too little recorded data yet. Log daily practice, errors, and comparable mocks to strengthen reliability.';
 
-  if (fullMocks.length >= 5 && activeDays >= 14 && totalErrors >= 15) {
+  const comparableGroup = selectComparableMocks(mocks);
+  const comparableCount = comparableGroup.mocks.length;
+  const timedMocks = comparableGroup.mocks.filter((m) => Number(m.time_taken_minutes || 0) > 0).length;
+  const qualityBonus = Math.min(12, comparableCount * 2 + timedMocks * 2);
+
+  if (comparableCount >= 5 && comparableGroup.type === 'full' && activeDays >= 14 && totalErrors >= 15) {
     level = 'Strong';
-    score = Math.min(100, 75 + Math.min(25, fullMocks.length * 2 + Math.floor(activeDays / 5)));
-    reason = `Supported by ${fullMocks.length} full mocks, ${activeDays} active days, and ${totalErrors} classified error records.`;
-  } else if (totalMocks >= 2 || activeDays >= 5 || totalErrors >= 8) {
+    score = Math.min(100, 72 + Math.min(16, comparableCount * 2 + Math.floor(activeDays / 6)) + qualityBonus);
+    reason = `Supported by ${comparableCount} strictly comparable full mocks, ${activeDays} active days, and ${totalErrors} classified error records.`;
+  } else if (comparableCount >= 2 || activeDays >= 5 || totalErrors >= 8) {
     level = 'Developing';
-    score = Math.min(74, 35 + totalMocks * 8 + Math.min(20, activeDays * 2));
-    reason = `Early trend visible from ${totalMocks} mock(s), ${activeDays} active day(s), and ${totalErrors} error record(s).`;
+    score = Math.min(74, 30 + comparableCount * 8 + Math.min(18, activeDays * 2) + Math.min(10, qualityBonus));
+    reason = `Developing signal from ${comparableCount} comparable mock(s), ${activeDays} active day(s), and ${totalErrors} error record(s).`;
   }
 
   return {
@@ -249,8 +278,12 @@ export function computePerformanceDimensions({
     }
   }
 
-  // Strictly comparable mocks ONLY (never mix full and sectional!)
-  const { type: comparableType, mocks: comparableMocks } = selectComparableMocks(mocks);
+  // Strictly comparable mocks ONLY (exact type + blueprint + max_marks + marking scheme + section structure)
+  const { type: comparableType, mocks: comparableMocks, normalized_pct_avg: normalizedPctAvg } = selectComparableMocks(
+    mocks,
+    mockResults
+  );
+  const comparableMockIds = new Set(comparableMocks.map((m) => m.id).filter(Boolean));
 
   const totalAttemptedMocks = comparableMocks.reduce((s, m) => s + Number(m.total_attempted || 0), 0);
   const totalCorrectMocks = comparableMocks.reduce((s, m) => s + Number(m.total_correct || 0), 0);
@@ -266,16 +299,40 @@ export function computePerformanceDimensions({
   const latestNetScore =
     comparableMocks.length > 0 ? Number(comparableMocks[comparableMocks.length - 1].net_score || 0) : 0;
 
+  // Separate mock-linked vs practice-linked error density (never divide practice errors by mock attempts!)
   const totalErrorOccurrences = errorLogs.reduce((s, e) => s + Number(e.occurrence_count || 1), 0);
+  const mockErrorOcc = errorLogs
+    .filter((e) => Boolean(e.mock_id))
+    .reduce((s, e) => s + Number(e.occurrence_count || 1), 0);
+  const practiceErrorOcc = Math.max(0, totalErrorOccurrences - mockErrorOcc);
+  const mockErrorDensity = totalAttemptedMocks > 0 && mockErrorOcc > 0 ? round2((mockErrorOcc / totalAttemptedMocks) * 100) : null;
+  const practiceErrorDensity = totalQuestions > 0 && practiceErrorOcc > 0 ? round2((practiceErrorOcc / totalQuestions) * 100) : null;
   const errorDensity =
-    totalErrorOccurrences > 0
-      ? round2((totalErrorOccurrences / Math.max(1, totalAttemptedMocks || totalQuestions)) * 100)
-      : 0;
+    mockErrorDensity !== null
+      ? mockErrorDensity
+      : practiceErrorDensity !== null
+        ? practiceErrorDensity
+        : totalErrorOccurrences > 0 && (totalAttemptedMocks + totalQuestions) > 0
+          ? round2((totalErrorOccurrences / (totalAttemptedMocks + totalQuestions)) * 100)
+          : 0;
+  const errorDensityBasis =
+    mockErrorDensity !== null
+      ? 'mock errors / 100 mock attempts'
+      : practiceErrorDensity !== null
+        ? 'practice errors / 100 practice Qs'
+        : 'total errors / 100 attempts';
 
-  const codeCounts = {};
-  for (const e of errorLogs) codeCounts[e.primary_error_code] = (codeCounts[e.primary_error_code] || 0) + Number(e.occurrence_count || 1);
+  // Composite Repeat Error Rate: match section + primary_error_code + root_cause (not code alone)
+  const compositeCounts = {};
+  for (const e of errorLogs) {
+    const key = `${String(e.section || '').toLowerCase()}|${e.primary_error_code}|${String(e.root_cause || 'not sure').toLowerCase()}`;
+    compositeCounts[key] = (compositeCounts[key] || 0) + Number(e.occurrence_count || 1);
+  }
   const repeatedCount = errorLogs
-    .filter((e) => e.is_repeated || (codeCounts[e.primary_error_code] || 0) > 1)
+    .filter((e) => {
+      const key = `${String(e.section || '').toLowerCase()}|${e.primary_error_code}|${String(e.root_cause || 'not sure').toLowerCase()}`;
+      return e.is_repeated || (compositeCounts[key] || 0) > 1;
+    })
     .reduce((s, e) => s + Number(e.occurrence_count || 1), 0);
   const repeatErrorRate = totalErrorOccurrences > 0 ? round2((repeatedCount / totalErrorOccurrences) * 100) : 0;
 
@@ -294,8 +351,14 @@ export function computePerformanceDimensions({
     b.accuracy = b.attempted > 0 ? round2((b.correct / b.attempted) * 100) : null;
   }
 
+  // Bug 3 Fix: Section breakdown ONLY uses mockResults belonging to the selected comparable mock group!
+  const comparableResults =
+    comparableMockIds.size > 0
+      ? (mockResults || []).filter((r) => !r.mock_id || comparableMockIds.has(r.mock_id))
+      : [];
+
   const bySection = {};
-  for (const r of mockResults) {
+  for (const r of comparableResults) {
     if (!bySection[r.section_key]) {
       bySection[r.section_key] = { label: r.section_label || r.section_key, scores: [], accuracies: [], attemptRates: [], times: [] };
     }
@@ -342,19 +405,29 @@ export function computePerformanceDimensions({
   });
   const practiceBalanceScore = totalQuestions > 0 ? round2(Math.max(0, 100 - balanceDeviation / 2)) : 0;
 
-  const efficiencyMarksPerMin =
+  const mockMarksPerMin =
     totalMockMinutes > 0
       ? round2(comparableMocks.reduce((s, m) => s + Number(m.net_score || 0), 0) / totalMockMinutes)
-      : totalStudyMinutes > 0
-        ? round2(totalQuestions / totalStudyMinutes)
-        : 0;
+      : null;
+  const practiceQsPerMin = totalStudyMinutes > 0 ? round2(totalQuestions / totalStudyMinutes) : null;
+  const efficiencyMarksPerMin = mockMarksPerMin !== null ? mockMarksPerMin : practiceQsPerMin !== null ? practiceQsPerMin : 0;
+  const efficiencyUnit = mockMarksPerMin !== null ? 'marks/min' : practiceQsPerMin !== null ? 'qs/min' : 'n/a';
 
-  // Improvement velocity is NULL when < 2 comparable mocks exist (never mixes full & sectional!)
+  // Improvement velocity is NULL when < 2 comparable mocks exist (never mixes full & sectional or 100 vs 120!)
   const rawSlope = linearSlope(comparableMocks.map((m) => Number(m.net_score || 0)));
   const improvementVelocity = rawSlope === null ? null : round2(rawSlope);
 
-  // Retention Score: NULL when no tracked errors exist (never fabricates 100% without evidence!)
-  const trackedErrors = errorLogs.filter((e) => ['Monitoring', 'Resolved', 'Reopened'].includes(e.status));
+  // Retention Score: Resolved + Monitoring (>= 7 days held without reopening) vs Reopened
+  const nowMs = Date.now();
+  const SEVEN_DAYS_MS = 7 * 86400000;
+  const isMatureMonitoring = (e) => {
+    if (e.status !== 'Monitoring') return false;
+    const refTs = e.updated_at || e.error_date;
+    if (!refTs) return false;
+    const t = new Date(refTs).getTime();
+    return Number.isFinite(t) && nowMs - t >= SEVEN_DAYS_MS;
+  };
+  const trackedErrors = errorLogs.filter((e) => e.status === 'Resolved' || e.status === 'Reopened' || isMatureMonitoring(e));
   const retentionPct =
     trackedErrors.length > 0
       ? round2((trackedErrors.filter((e) => e.status !== 'Reopened').length / trackedErrors.length) * 100)
@@ -367,15 +440,22 @@ export function computePerformanceDimensions({
     attempt_accuracy: attemptAccuracy,
     attempt_rate: attemptRate,
     avg_net_score: avgNetScore,
+    normalized_pct_avg: normalizedPctAvg,
     latest_net_score: latestNetScore,
     comparable_mock_type: comparableType,
     comparable_mock_count: comparableMocks.length,
     error_density: errorDensity,
+    error_density_basis: errorDensityBasis,
+    mock_error_density: mockErrorDensity,
+    practice_error_density: practiceErrorDensity,
     repeat_error_rate: repeatErrorRate,
     section_consistency_sd: overallSectionConsistency,
     practice_balance_score: practiceBalanceScore,
     practice_balance_detail: practiceBalanceDetail,
     efficiency: efficiencyMarksPerMin,
+    efficiency_unit: efficiencyUnit,
+    mock_marks_per_min: mockMarksPerMin,
+    practice_qs_per_min: practiceQsPerMin,
     improvement_velocity: improvementVelocity,
     retention_pct: retentionPct,
     execution_consistency_pct: consistency.weekly_consistency_pct,

@@ -1,4 +1,4 @@
-// Main SPA Controller for ArixCLAT V3
+// Main SPA Controller for ArixCLAT V6
 import {
   apiFetch,
   esc,
@@ -22,6 +22,15 @@ import { renderAscent } from './views/ascent.js';
 import { renderVault } from './views/vault.js';
 import { renderReports } from './views/reports.js';
 import { renderSettings } from './views/settings.js';
+
+const AVATAR_GLYPHS = {
+  A: '◆',
+  SCALES: '⚖',
+  APEX: '♛',
+  STAR: '✦',
+  FORGE: '❖',
+  SHIELD: '⬡'
+};
 
 const ROUTES = {
   dashboard: { title: 'Command Center', render: renderDashboard },
@@ -149,7 +158,13 @@ function applyProfileChrome(state) {
   const conf = state.analytics.confidence;
   const p = state.profile;
 
-  document.getElementById('nav-rank-title').textContent = `LVL ${gam.level.level} · ${gam.level.title.toUpperCase()}`;
+  const titleItem = (gam.reward_catalog || []).find((c) => c.code === p.active_title);
+  const displayTitle = titleItem ? titleItem.name.replace(/^Title:\s*/i, '') : gam.level.title;
+  const sigil = AVATAR_GLYPHS[p.active_avatar] || 'A';
+  const sigilEl = document.querySelector('.brand-sigil');
+  if (sigilEl) sigilEl.textContent = sigil;
+
+  document.getElementById('nav-rank-title').textContent = `LVL ${gam.level.level} · ${displayTitle.toUpperCase()}`;
   const confEl = document.getElementById('nav-confidence');
   confEl.textContent = `${conf.level.toUpperCase()} DATA`;
   confEl.className = `confidence-pill conf-${conf.level.toLowerCase()}`;

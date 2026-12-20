@@ -169,7 +169,7 @@ function makeMockDb() {
     }],
     daily_logs: [], study_sessions: [], section_performance: [], mocks: [], mock_results: [],
     error_logs: [], goals: [], missions: [], xp_transactions: [], rewards: [], achievements: [],
-    weekly_reports: [], monthly_reports: [], audit_records: [], app_state_store: []
+    weekly_reports: [], monthly_reports: [], audit_records: [], app_state_store: [], mastery_records: [], error_occurrences: []
   };
 
   function filterRows(rows, qs = '') {
@@ -318,9 +318,15 @@ const mockRes = await callApi(
   {
     name: 'Full Mock 1',
     provider: 'LegalEdge',
-    mock_date: todayIst,
+    mock_date: '2026-12-15',
     mock_type: 'full',
-    sections: [{ section_key: 'english', section_label: 'English', total_questions: 24, correct: 20, wrong: 2, time_minutes: 22 }]
+    sections: [
+      { section_key: 'english', section_label: 'English', total_questions: 24, correct: 20, wrong: 2, time_minutes: 22 },
+      { section_key: 'legal', section_label: 'Legal', total_questions: 32, correct: 25, wrong: 5, time_minutes: 34 },
+      { section_key: 'logical', section_label: 'Logical', total_questions: 24, correct: 19, wrong: 3, time_minutes: 24 },
+      { section_key: 'qt', section_label: 'QT', total_questions: 12, correct: 8, wrong: 2, time_minutes: 14 },
+      { section_key: 'gk', section_label: 'GK', total_questions: 28, correct: 18, wrong: 6, time_minutes: 18 }
+    ]
   },
   authHdr
 );
@@ -363,7 +369,7 @@ const qtErr = await callApi(
   apiHandler,
   'POST',
   '/api/errors',
-  { section: 'qt', primary_error_code: 'QT03', error_date: '2026-12-01', root_cause: 'Wrong denominator', notes: 'Check base' },
+  { section: 'qt', primary_error_code: 'QT03', error_date: todayIst, root_cause: 'Wrong denominator', notes: 'Check base' },
   authHdr
 );
 const qtErrId = qtErr.json.errors[0].id;
@@ -391,7 +397,7 @@ console.log('[PASS] T2.5 Weekly Quest/Boss reward claim lifecycle + concurrency 
 // T2.6 Full Export + Full Restore Round-Trip (Profile, Blueprint, Sessions, Mocks, Errors, Goals, Rewards)
 const expRes = await callApi(apiHandler, 'GET', '/api/export', null, authHdr);
 assert.equal(expRes.status, 200);
-assert.equal(expRes.json.version, 'arixclat-3.0');
+assert.equal(expRes.json.version, 'arixclat-6.0');
 const freshDb = makeMockDb();
 const freshHandler = createHandler({ db: freshDb, redis: makeMockRedis() });
 const impRes = await callApi(freshHandler, 'POST', '/api/import', { data: expRes.json.data }, authHdr);
@@ -449,5 +455,209 @@ console.log('[PASS] T2.7 Lossless offline sync across 65 queued entries (0 data 
   console.log('[PASS] T2.8 V4 Vercel catch-all routing, 3D visual mode wiring, mission claims, error cap & PNG card fix verified');
 }
 
-console.log('\nALL V4 3-TIER RED-TEAM CHECKS PASSED (17/17).');
+
+// T2.9 V5 Supabase sb_secret_ Header Compliance (Zero 403 Authorization: Bearer Bug) & PMREM 3D Audit
+{
+  const supaSrc = fs.readFileSync(path.join(ROOT, 'api/_lib/supabase.js'), 'utf8');
+  assert.ok(supaSrc.includes("key.startsWith('eyJ')"), 'supabase.js must only send Authorization: Bearer for legacy eyJ JWT keys');
+  assert.ok(supaSrc.includes('ArixCLAT-Server'), 'supabase.js sets non-browser server User-Agent');
+  assert.ok(supaSrc.includes('PGRST303'), 'supabase.js includes transient PGRST303 clock-skew retry');
+
+  const htmlSrc = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
+  assert.ok(htmlSrc.includes('crossorigin="anonymous" referrerpolicy="no-referrer"'), 'CDN scripts include crossorigin/no-referrer');
+
+  const sc3dSrc = fs.readFileSync(path.join(ROOT, 'public/js/scene3d.js'), 'utf8');
+  assert.ok(sc3dSrc.includes('createStudioEnvMap') && sc3dSrc.includes('PMREMGenerator'), 'scene3d.js builds PMREM studio reflections');
+  assert.ok(sc3dSrc.includes('createAstrolabeRingTexture') && sc3dSrc.includes('hoverReticle'), 'scene3d.js renders astrolabe floor & hover reticle');
+  console.log('[PASS] T2.9 V5 Supabase sb_secret_ 403 fix, CDN privacy attributes & PMREM 3D verified');
+}
+
+
+
+// ============================================================================
+// TIER 3 (V6): ALL 5 VALIDATION LOOPHOLES + LEDGER + BACKUP + GLSL 3D AUDIT
+// ============================================================================
+
+// T3.1 Bug 1: Error created with status='Resolved' MUST be forced to 'New' + forensic error_occurrences logged
+{
+  const v = validateErrorInput({ section: 'english', primary_error_code: 'EN03', status: 'Resolved', count: 1 });
+  assert.equal(v.valid, true);
+  assert.equal(v.data.status, 'New', 'Bug 1: validateErrorInput must force status=New on create');
+
+  const occBefore = mockDb.tables.error_occurrences.length;
+  const r = await callApi(
+    apiHandler,
+    'POST',
+    '/api/errors',
+    { section: 'english', primary_error_code: 'EN03', status: 'Resolved', count: 1, error_date: todayIst },
+    authHdr
+  );
+  assert.equal(r.status, 201);
+  assert.equal(r.json.errors[0].status, 'New', 'Bug 1: POST /api/errors must persist status=New');
+  assert.equal(mockDb.tables.error_occurrences.length, occBefore + 1, 'Forensic error_occurrences row must be logged');
+  console.log('[PASS] T3.1 Bug 1 closed: POST /api/errors forces status=New & logs error_occurrences');
+}
+
+// T3.2 Bug 2: Mock cannot be pre-completed, cannot use fake/duplicate sections, full mock requires full blueprint
+{
+  const fakeSec = await callApi(
+    apiHandler,
+    'POST',
+    '/api/mocks',
+    {
+      name: 'Exploit Mock',
+      mock_type: 'full',
+      mock_date: todayIst,
+      autopsy_completed: true,
+      sections: [{ section_key: 'made_up', section_label: 'Made Up', total_questions: 24, correct: 24, wrong: 0 }]
+    },
+    authHdr
+  );
+  assert.equal(fakeSec.status, 400, 'Bug 2: made_up section must be rejected with 400');
+
+  const partialFull = await callApi(
+    apiHandler,
+    'POST',
+    '/api/mocks',
+    {
+      name: 'Partial Full Mock',
+      mock_type: 'full',
+      mock_date: todayIst,
+      sections: [{ section_key: 'english', section_label: 'English', total_questions: 24, correct: 20, wrong: 2 }]
+    },
+    authHdr
+  );
+  assert.equal(partialFull.status, 400, 'Bug 2: 1-section full mock must be rejected with 400');
+
+  const dupSec = await callApi(
+    apiHandler,
+    'POST',
+    '/api/mocks',
+    {
+      name: 'Dup Section Mock',
+      mock_type: 'sectional',
+      mock_date: todayIst,
+      sections: [
+        { section_key: 'english', section_label: 'English', total_questions: 12, correct: 10, wrong: 2 },
+        { section_key: 'english', section_label: 'English', total_questions: 12, correct: 10, wrong: 2 }
+      ]
+    },
+    authHdr
+  );
+  assert.equal(dupSec.status, 400, 'Bug 2: duplicate section keys must be rejected with 400');
+
+  const preAutopsy = await callApi(
+    apiHandler,
+    'POST',
+    '/api/mocks',
+    {
+      name: 'Sectional Pre-Autopsy Attempt',
+      mock_type: 'sectional',
+      mock_date: todayIst,
+      autopsy_completed: true,
+      sections: [{ section_key: 'english', section_label: 'English', total_questions: 24, correct: 18, wrong: 4 }]
+    },
+    authHdr
+  );
+  assert.equal(preAutopsy.status, 201);
+  assert.equal(preAutopsy.json.mock.autopsy_completed, false, 'Bug 2: autopsy_completed must be forced false on create');
+  assert.ok(String(preAutopsy.json.mock.blueprint_id || '').startsWith('clat-standard-120@'), 'Bug 2: active blueprint_id version fingerprint must be preserved');
+  console.log('[PASS] T3.2 Bug 2 closed: pre-completed autopsy, fake/duplicate sections & partial full mocks blocked');
+}
+
+// T3.3 Bug 3: Exact mock comparability (100-mark vs 120-mark NOT blended) + section_breakdown excludes sectional mocks
+{
+  const m100 = { id: 'f100', name: 'Full 100', mock_date: '2026-12-01', mock_type: 'full', max_marks: 100, net_score: 70, total_questions: 100, total_attempted: 90, total_correct: 75, total_wrong: 20, accuracy: 78.9, attempt_rate: 90, positive_mark: 1, negative_mark: 0.25 };
+  const m120 = { id: 'f120', name: 'Full 120', mock_date: '2026-12-05', mock_type: 'full', max_marks: 120, net_score: 96, total_questions: 120, total_attempted: 110, total_correct: 100, total_wrong: 16, accuracy: 86.2, attempt_rate: 91.7, positive_mark: 1, negative_mark: 0.25 };
+  const s24 = { id: 's24', name: 'Sec 24', mock_date: '2026-12-06', mock_type: 'sectional', max_marks: 24, net_score: 20, total_questions: 24, total_attempted: 20, total_correct: 20, total_wrong: 0, accuracy: 100, attempt_rate: 83.3, positive_mark: 1, negative_mark: 0.25 };
+  const results = [
+    { mock_id: 'f120', section_key: 'english', total_questions: 24, attempted: 20, correct: 16, wrong: 4, net_score: 15, accuracy: 80, time_minutes: 20 },
+    { mock_id: 's24', section_key: 'english', total_questions: 24, attempted: 24, correct: 24, wrong: 0, net_score: 24, accuracy: 100, time_minutes: 15 }
+  ];
+  const dims = computePerformanceDimensions({
+    dailyLogs: [],
+    mocks: [m100, m120, s24],
+    mockResults: results,
+    errorLogs: [],
+    blueprint: { sections: [{ key: 'english', label: 'English', questions: 24, enabled: true }] },
+    consistency: consZero
+  });
+  assert.equal(dims.avg_net_score, 96, 'Bug 3: 100-mark and 120-mark full mocks must NOT be averaged together');
+  assert.equal(dims.improvement_velocity, null, 'Bug 3: velocity must be null across incompatible 100 vs 120 mark scales');
+  assert.equal(dims.section_breakdown.english.avg_accuracy, 80, 'Bug 3: sectional mock result must NOT contaminate full-mock section_breakdown');
+  console.log('[PASS] T3.3 Bug 3 closed: exact mock comparability & comparable-only section_breakdown verified');
+}
+
+// T3.4 Bug 4: /api/sync duplicate client_id deduplication + integrity check enforcement
+{
+  const dupId = 'sync_dedup_test_001';
+  const beforeCount = freshDb.tables.study_sessions.length;
+  const s1 = await callApi(freshHandler, 'POST', '/api/sync', {
+    queue: [
+      { client_id: dupId, type: 'session', payload: { log_date: todayIst, section_counts: { legal: 8 }, duration_minutes: 10 } },
+      { client_id: dupId, type: 'session', payload: { log_date: todayIst, section_counts: { legal: 8 }, duration_minutes: 10 } },
+      { client_id: 'sync_future_bad', type: 'session', payload: { log_date: '2099-01-01', section_counts: { legal: 8 }, duration_minutes: 10 } }
+    ]
+  }, authHdr);
+  assert.equal(s1.status, 200);
+  assert.equal(freshDb.tables.study_sessions.length, beforeCount + 1, 'Bug 4: duplicate client_id must insert ONLY ONCE');
+  assert.ok((s1.json.failed_items || []).some((f) => f.client_id === 'sync_future_bad'), 'Bug 4: future-dated session must be rejected by integrity check');
+  console.log('[PASS] T3.4 Bug 4 closed: /api/sync idempotent client_id dedup & integrity enforcement verified');
+}
+
+// T3.5 Bug 5: Deleting a session clears stale section_performance rows for that date
+{
+  const spDate = '2026-12-18';
+  const engSess = await callApi(freshHandler, 'POST', '/api/sessions', {
+    log_date: spDate,
+    section_counts: { english: 10 },
+    section_accuracy: { english: { correct: 9, wrong: 1 } },
+    duration_minutes: 12
+  }, authHdr);
+  const legSess = await callApi(freshHandler, 'POST', '/api/sessions', {
+    log_date: spDate,
+    section_counts: { legal: 12 },
+    section_accuracy: { legal: { correct: 10, wrong: 2 } },
+    duration_minutes: 15
+  }, authHdr);
+  assert.equal(engSess.status, 201);
+  assert.equal(legSess.status, 201);
+
+  const delEng = await callApi(freshHandler, 'DELETE', `/api/sessions/${engSess.json.session.id}`, null, authHdr);
+  assert.equal(delEng.status, 200);
+  const rowsOnDate = freshDb.tables.section_performance.filter((r) => r.period_date === spDate);
+  assert.equal(rowsOnDate.length, 1, 'Bug 5: stale english section_performance row must be removed');
+  assert.equal(rowsOnDate[0].section_key, 'legal', 'Bug 5: surviving legal section_performance row must remain');
+  console.log('[PASS] T3.5 Bug 5 closed: stale section_performance rows purged on session delete');
+}
+
+// T3.6 Mastery Ledger persistence + Idempotent v6.0 Backup Restore
+{
+  // Re-importing the exact same backup into freshDb must be idempotent (zero duplicated sessions/mocks)
+  const sessionsBefore = freshDb.tables.study_sessions.length;
+  const imp2 = await callApi(freshHandler, 'POST', '/api/import', { data: expRes.json.data }, authHdr);
+  assert.equal(imp2.status, 200);
+  assert.equal(imp2.json.already_restored, true, 'Duplicate backup import must be idempotent');
+  assert.equal(freshDb.tables.study_sessions.length, sessionsBefore, 'Re-import must not duplicate rows');
+  console.log('[PASS] T3.6 Idempotent v6.0 full backup restore verified');
+}
+
+// T3.7 V6 Enterprise GLSL Shaders, Prestige Identity UI & Groq Deadline Audit
+{
+  const sc3dSrc = fs.readFileSync(path.join(ROOT, 'public/js/scene3d.js'), 'utf8');
+  const vaultSrc = fs.readFileSync(path.join(ROOT, 'public/js/views/vault.js'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
+  const groqSrc = fs.readFileSync(path.join(ROOT, 'api/_lib/groq.js'), 'utf8');
+
+  assert.ok(sc3dSrc.includes('createFresnelAuraMaterial') && sc3dSrc.includes('THREE.ShaderMaterial'), 'GLSL Fresnel ShaderMaterial present');
+  assert.ok(sc3dSrc.includes('createHologramBeamMaterial') && sc3dSrc.includes('createAuroraDomeMaterial'), 'GLSL Hologram & Aurora shaders present');
+  assert.ok(vaultSrc.includes('showcase_codes') && vaultSrc.includes('active_avatar') && vaultSrc.includes('active_title'), 'Prestige Identity UI wired in vault.js');
+  assert.ok(appSrc.includes('active_avatar') && appSrc.includes('active_title'), 'Sidebar chrome displays equipped avatar & title');
+  assert.ok(groqSrc.includes('deadlineMs'), 'Groq failover enforces shared Vercel execution deadline');
+  console.log('[PASS] T3.7 V6 GLSL Fresnel/Hologram/Aurora 3D shaders, Prestige UI & Groq deadline verified');
+}
+
+console.log('\nALL V6 3-TIER RED-TEAM CHECKS PASSED (25/25).');
+
+
 

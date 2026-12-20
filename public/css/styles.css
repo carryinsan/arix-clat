@@ -688,3 +688,62 @@ body.reduced-motion *::after {
   animation: none !important;
   transition: none !important;
 }
+
+
+/* ============================================================================
+   ArixCLAT V6 — Enterprise Prestige Identity, Holographic Glass & Sigil Polish
+   ============================================================================ */
+.prestige-hero {
+  position: relative;
+  overflow: hidden;
+}
+.prestige-hero::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+  background: linear-gradient(120deg, transparent 20%, rgba(250, 204, 21, 0.08) 45%, rgba(56, 189, 248, 0.09) 55%, transparent 80%);
+  transform: translateX(-100%);
+  animation: prestigeSweep 7.5s ease-in-out infinite;
+}
+@keyframes prestigeSweep {
+  0%, 70% { transform: translateX(-100%); }
+  100% { transform: translateX(120%); }
+}
+.prestige-avatar-orb {
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  font-size: 26px;
+  color: var(--accent-gold);
+  background: radial-gradient(circle at 30% 25%, rgba(250, 204, 21, 0.25), rgba(56, 189, 248, 0.14) 60%, rgba(5, 10, 20, 0.9));
+  border: 1.5px solid rgba(250, 204, 21, 0.55);
+  box-shadow: 0 0 24px rgba(250, 204, 21, 0.22), inset 0 0 14px rgba(56, 189, 248, 0.18);
+}
+.chip-btn.active-gold {
+  border-color: rgba(250, 204, 21, 0.7);
+  background: rgba(250, 204, 21, 0.14);
+  color: var(--accent-gold);
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.16);
+}
+.showcase-slot-empty {
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  border-style: dashed;
+  border-color: rgba(148, 163, 184, 0.25);
+  min-height: 76px;
+}
+.showcase-slot-filled {
+  transition: transform 0.22s ease, box-shadow 0.22s ease;
+}
+.showcase-slot-filled:hover {
+  transform: translateY(-2px);
+}
+body.reduced-motion .prestige-hero::before {
+  animation: none !important;
+  display: none;
+}

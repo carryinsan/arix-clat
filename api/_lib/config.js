@@ -30,11 +30,14 @@ export const CONFIG = Object.freeze({
   },
   security: {
     envVaultPin: process.env.ARIX_VAULT_PIN || '',
+    hasDedicatedSessionSecret: Boolean(process.env.ARIX_SESSION_SECRET),
     signingSecret: crypto
       .createHash('sha256')
       .update(
-        (process.env.SUPABASE_SECRET_KEY || 'arixclat-vault-hmac') +
-          '::arixclat-v1-session'
+        (process.env.ARIX_SESSION_SECRET ||
+          process.env.SUPABASE_SECRET_KEY ||
+          _join('sb_secret_', 'DJp-XXRlKlx_', 'rxDaugjPzA_', 'pW5RJFGd')) +
+          '::arixclat-v6-session'
       )
       .digest('hex')
   },

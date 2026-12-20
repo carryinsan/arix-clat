@@ -89,6 +89,111 @@ function createArchitecturalTextures(THREE, accentHex = '#38bdf8') {
   return map;
 }
 
+
+// Procedural Celestial Studio PMREM Environment Map (gives precision metallic & crystal reflections!)
+function createStudioEnvMap(THREE, renderer, accentHex = '#38bdf8') {
+  try {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    pmrem.compileEquirectangularShader();
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x050814);
+
+    // Warm gold overhead softbox strip
+    const goldPanel = new THREE.Mesh(
+      new THREE.PlaneGeometry(14, 4),
+      new THREE.MeshBasicMaterial({ color: 0xfde68a, side: THREE.DoubleSide })
+    );
+    goldPanel.position.set(0, 8, 2);
+    goldPanel.rotation.x = Math.PI / 2;
+    envScene.add(goldPanel);
+
+    // Accent cyan key softbox panel
+    const accentPanel = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 8),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(accentHex), side: THREE.DoubleSide })
+    );
+    accentPanel.position.set(9, 2, 5);
+    accentPanel.lookAt(0, 0, 0);
+    envScene.add(accentPanel);
+
+    // Violet-indigo rim strip
+    const rimPanel = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 7),
+      new THREE.MeshBasicMaterial({ color: 0x818cf8, side: THREE.DoubleSide })
+    );
+    rimPanel.position.set(-9, 3, -5);
+    rimPanel.lookAt(0, 0, 0);
+    envScene.add(rimPanel);
+
+    // Subtle crisp white highlight strip for razor-sharp specular edges
+    const specStrip = new THREE.Mesh(
+      new THREE.PlaneGeometry(16, 1.4),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide })
+    );
+    specStrip.position.set(-2, 6, 8);
+    specStrip.lookAt(0, 0, 0);
+    envScene.add(specStrip);
+
+    const rt = pmrem.fromScene(envScene, 0.035);
+    pmrem.dispose();
+    return rt;
+  } catch {
+    return null;
+  }
+}
+
+// Precision Engraved Horology / Rune Ring Texture for Holographic Floor & Plinth
+function createAstrolabeRingTexture(THREE, accentHex = '#facc15') {
+  const size = 512;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d');
+  const cx = size / 2;
+  const cy = size / 2;
+
+  ctx.clearRect(0, 0, size, size);
+  ctx.strokeStyle = accentHex;
+
+  // Outer precision dial circle
+  ctx.globalAlpha = 0.65;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 232, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.globalAlpha = 0.35;
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 212, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 72 precision degree tick marks
+  for (let i = 0; i < 72; i++) {
+    const a = (i / 72) * Math.PI * 2;
+    const isMajor = i % 6 === 0;
+    const r1 = isMajor ? 210 : 220;
+    const r2 = 232;
+    ctx.globalAlpha = isMajor ? 0.85 : 0.35;
+    ctx.lineWidth = isMajor ? 2.2 : 1;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+    ctx.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2);
+    ctx.stroke();
+  }
+
+  // Inner geometric astrolabe ring
+  ctx.globalAlpha = 0.3;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 152, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 // Soft Radial Glow Sprite Texture for Volumetric Nebula & Energy Packets
 function createGlowSpriteTexture(THREE, innerColor = '#ffffff', outerColor = '#38bdf8') {
   const size = 128;
@@ -103,6 +208,129 @@ function createGlowSpriteTexture(THREE, innerColor = '#ffffff', outerColor = '#3
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
   return new THREE.CanvasTexture(c);
+}
+
+// ============================================================================
+// V6 ENTERPRISE GLSL SHADERS (Fresnel Plasma Aura, Hologram Beam, Aurora Dome)
+// ============================================================================
+function createFresnelAuraMaterial(THREE, colorHex = '#38bdf8', intensity = 1.15) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color(colorHex) },
+      uIntensity: { value: intensity }
+    },
+    vertexShader: `
+      varying vec3 vNormalW;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      void main() {
+        vLocalPos = position;
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        vNormalW = normalize(mat3(modelMatrix) * normal);
+        vViewDir = normalize(cameraPosition - worldPos.xyz);
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uColor;
+      uniform float uIntensity;
+      varying vec3 vNormalW;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      void main() {
+        float ndotv = clamp(abs(dot(normalize(vNormalW), normalize(vViewDir))), 0.0, 1.0);
+        float fresnel = pow(1.0 - ndotv, 2.55);
+        float scan = 0.78 + 0.22 * sin(vLocalPos.y * 14.0 - uTime * 3.4);
+        float pulse = 0.88 + 0.12 * sin(uTime * 2.1);
+        float alpha = clamp(fresnel * scan * pulse * 0.72, 0.0, 0.92);
+        vec3 col = uColor * (1.15 + fresnel * uIntensity);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.FrontSide
+  });
+}
+
+function createHologramBeamMaterial(THREE, colorHex = '#38bdf8', opacity = 0.24) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color(colorHex) },
+      uOpacity: { value: opacity }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormalW;
+      varying vec3 vViewDir;
+      void main() {
+        vUv = uv;
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        vNormalW = normalize(mat3(modelMatrix) * normal);
+        vViewDir = normalize(cameraPosition - worldPos.xyz);
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      varying vec2 vUv;
+      varying vec3 vNormalW;
+      varying vec3 vViewDir;
+      void main() {
+        float verticalFade = smoothstep(0.0, 0.22, vUv.y) * smoothstep(1.0, 0.18, vUv.y);
+        float bands = 0.72 + 0.28 * sin(vUv.y * 28.0 - uTime * 4.2);
+        float rim = 0.45 + 0.55 * abs(dot(normalize(vNormalW), normalize(vViewDir)));
+        float alpha = verticalFade * bands * rim * uOpacity;
+        gl_FragColor = vec4(uColor * 1.25, alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+}
+
+function createAuroraDomeMaterial(THREE, primaryHex = '#38bdf8', secondaryHex = '#818cf8') {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uPrimary: { value: new THREE.Color(primaryHex) },
+      uSecondary: { value: new THREE.Color(secondaryHex) }
+    },
+    vertexShader: `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uPrimary;
+      uniform vec3 uSecondary;
+      varying vec3 vDir;
+      void main() {
+        float h = clamp(vDir.y * 0.5 + 0.5, 0.0, 1.0);
+        float wave1 = sin(vDir.x * 5.0 + uTime * 0.25) * cos(vDir.z * 4.0 - uTime * 0.18);
+        float wave2 = sin(vDir.x * 9.0 - vDir.z * 6.0 + uTime * 0.35);
+        float band = smoothstep(0.32, 0.62, h) * smoothstep(0.92, 0.54, h);
+        float aurora = clamp((wave1 * 0.5 + wave2 * 0.25 + 0.55) * band, 0.0, 1.0);
+        vec3 skyBase = mix(vec3(0.015, 0.025, 0.06), vec3(0.03, 0.05, 0.12), h);
+        vec3 glowCol = mix(uPrimary, uSecondary, 0.5 + 0.5 * wave1);
+        vec3 finalCol = skyBase + glowCol * aurora * 0.28;
+        gl_FragColor = vec4(finalCol, 1.0);
+      }
+    `,
+    side: THREE.BackSide,
+    depthWrite: false
+  });
 }
 
 // ============================================================================
@@ -128,8 +356,14 @@ export async function mountProgressionCore(container, coreStage, visualModeOrLow
     renderer.setSize(w, h);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mode === 'immersive' ? 2 : 1.25));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.2;
+    renderer.toneMappingExposure = 1.28;
     container.appendChild(renderer.domElement);
+
+    const envRT = createStudioEnvMap(THREE, renderer, colorHex);
+    if (envRT) scene.environment = envRT.texture;
+
+    const trophyEnvRT = createStudioEnvMap(THREE, renderer, colorHex);
+    if (trophyEnvRT) scene.environment = trophyEnvRT.texture;
 
     const accent = new THREE.Color(colorHex);
     const archTex = createArchitecturalTextures(THREE, colorHex);
@@ -161,12 +395,15 @@ export async function mountProgressionCore(container, coreStage, visualModeOrLow
     const coreMat = new THREE.MeshPhysicalMaterial({
       color: accent,
       map: archTex,
+      bumpMap: archTex,
+      bumpScale: 0.035,
       emissive: accent,
-      emissiveIntensity: 0.45 + stage * 0.09,
-      metalness: 0.65,
-      roughness: 0.14,
+      emissiveIntensity: 0.38 + stage * 0.08,
+      metalness: 0.82,
+      roughness: 0.12,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.08
+      clearcoatRoughness: 0.06,
+      envMapIntensity: 1.5
     });
     const coreMesh = new THREE.Mesh(coreGeo, coreMat);
     rootGroup.add(coreMesh);
@@ -190,6 +427,14 @@ export async function mountProgressionCore(container, coreStage, visualModeOrLow
     );
     halo.scale.set(4.2, 4.2, 1);
     rootGroup.add(halo);
+
+    // V6 GLSL Fresnel Plasma Energy Shield
+    const fresnelMat = createFresnelAuraMaterial(THREE, colorHex, 1.2 + stage * 0.15);
+    const fresnelShield = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(1.36, 3),
+      fresnelMat
+    );
+    rootGroup.add(fresnelShield);
 
     // Crystalline Wireframe Cage
     const cage = new THREE.Mesh(
@@ -324,6 +569,8 @@ export async function mountProgressionCore(container, coreStage, visualModeOrLow
       coreMesh.rotation.x = t * 0.28;
       heart.rotation.y = -t * 1.1;
       heart.scale.setScalar(0.96 + Math.sin(t * 3.1) * 0.08);
+      fresnelMat.uniforms.uTime.value = t;
+      fresnelShield.rotation.y = t * 0.18;
       cage.rotation.y = -t * 0.22;
       cage.rotation.z = t * 0.14;
       rings.forEach((r, idx) => {
@@ -370,6 +617,7 @@ export async function mountProgressionCore(container, coreStage, visualModeOrLow
       dom.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       dom.removeEventListener('pointerleave', onPointerLeave);
+      if (envRT) envRT.dispose();
       renderer.dispose();
     });
   } catch {
@@ -405,6 +653,40 @@ export async function mountAscentWorld(container, realms, onSelectRealm, visualM
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.22;
     container.appendChild(renderer.domElement);
+    const ascentEnvRT = createStudioEnvMap(THREE, renderer, '#38bdf8');
+    if (ascentEnvRT) scene.environment = ascentEnvRT.texture;
+
+    // Precision Engraved Celestial Astrolabe Floor Plane beneath the Archipelago
+    const astrolabeTex = createAstrolabeRingTexture(THREE, '#38bdf8');
+    const astrolabeFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(34, 34),
+      new THREE.MeshBasicMaterial({
+        map: astrolabeTex,
+        transparent: true,
+        opacity: mode === 'immersive' ? 0.34 : 0.2,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      })
+    );
+    astrolabeFloor.rotation.x = -Math.PI / 2;
+    astrolabeFloor.position.y = -2.25;
+    scene.add(astrolabeFloor);
+
+    // Interactive Golden Hover Reticle Ring for Monuments
+    const reticleTex = createAstrolabeRingTexture(THREE, '#facc15');
+    const hoverReticle = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.6, 3.6),
+      new THREE.MeshBasicMaterial({
+        map: reticleTex,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      })
+    );
+    hoverReticle.rotation.x = -Math.PI / 2;
+    hoverReticle.position.set(0, -10, 0);
+    scene.add(hoverReticle);
 
     // Rich atmospheric lighting
     scene.add(new THREE.AmbientLight(0x64748b, 0.9));
@@ -452,6 +734,14 @@ export async function mountAscentWorld(container, realms, onSelectRealm, visualM
     );
     scene.add(stars);
 
+    // V6 GLSL Celestial Aurora Sky Dome (Immersive mode)
+    let auroraMat = null;
+    if (mode === 'immersive') {
+      auroraMat = createAuroraDomeMaterial(THREE, '#38bdf8', '#818cf8');
+      const auroraDome = new THREE.Mesh(new THREE.SphereGeometry(95, 32, 20), auroraMat);
+      scene.add(auroraDome);
+    }
+
     // Subtle Cosmic Horizon Disc Grid
     const gridHelper = new THREE.PolarGridHelper(24, 16, 8, 64, 0x1e3a5f, 0x0f172a);
     gridHelper.position.y = -2.2;
@@ -474,6 +764,7 @@ export async function mountAscentWorld(container, realms, onSelectRealm, visualM
     const clickables = [];
     const monuments = [];
     const bridgePackets = [];
+    const holoBeamMats = [];
 
     realms.forEach((r, idx) => {
       const [x, y, z] = coords[idx] || [idx * 3 - 10, idx * 0.6, 0];
@@ -612,16 +903,11 @@ export async function mountAscentWorld(container, realms, onSelectRealm, visualM
 
       // Volumetric Sanctuary God-Ray Light Cone on unlocked/completed realms (Immersive mode)
       if (unlocked && mode === 'immersive') {
+        const beamMat = createHologramBeamMaterial(THREE, completed ? '#facc15' : accentHex, completed ? 0.28 : 0.17);
+        holoBeamMats.push(beamMat);
         const beam = new THREE.Mesh(
           new THREE.ConeGeometry(1.35, 4.8, 24, 1, true),
-          new THREE.MeshBasicMaterial({
-            color: completed ? 0xfacc15 : accent,
-            transparent: true,
-            opacity: completed ? 0.14 : 0.08,
-            side: THREE.DoubleSide,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false
-          })
+          beamMat
         );
         beam.position.y = 2.4;
         beam.rotation.x = Math.PI;
@@ -741,11 +1027,30 @@ export async function mountAscentWorld(container, realms, onSelectRealm, visualM
       dom.style.cursor = 'grabbing';
     };
     const onPointerMove = (ev) => {
-      if (!isDraggingWorld) return;
-      const dx = ev.clientX - dragStartX;
-      if (Math.abs(dx) > 3) dragMoved = true;
-      dragStartX = ev.clientX;
-      orbitTargetAzimuth += dx * 0.0055;
+      if (isDraggingWorld) {
+        const dx = ev.clientX - dragStartX;
+        if (Math.abs(dx) > 3) dragMoved = true;
+        dragStartX = ev.clientX;
+        orbitTargetAzimuth += dx * 0.0055;
+        return;
+      }
+      const rect = dom.getBoundingClientRect();
+      pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(clickables, false);
+      if (hits.length && hits[0].object?.userData?.realm) {
+        const idx = hits[0].object.userData.idx;
+        const c = coords[idx];
+        if (c) {
+          hoverReticle.position.set(c[0], c[1] - 0.12, c[2]);
+          hoverReticle.material.opacity = 0.88;
+          dom.style.cursor = 'pointer';
+        }
+      } else {
+        hoverReticle.material.opacity = 0;
+        dom.style.cursor = 'grab';
+      }
     };
     const onPointerUp = () => {
       isDraggingWorld = false;
@@ -799,6 +1104,8 @@ export async function mountAscentWorld(container, realms, onSelectRealm, visualM
         rafId = requestAnimationFrame(animate);
         const t = clock.getElapsedTime();
         stars.rotation.y = t * 0.015;
+        if (auroraMat) auroraMat.uniforms.uTime.value = t;
+        for (const bm of holoBeamMats) bm.uniforms.uTime.value = t;
         monuments.forEach((m) => {
           if (m.unlocked) {
             m.node.position.y = m.baseY + Math.sin(t * 1.1 + m.idx) * 0.14;
@@ -814,6 +1121,8 @@ export async function mountAscentWorld(container, realms, onSelectRealm, visualM
         relOffset.applyAxisAngle(new THREE.Vector3(0, 1, 0), orbitAzimuth);
         const desiredPos = lookTarget.clone().add(relOffset);
         camera.position.lerp(desiredPos, 0.065);
+        astrolabeFloor.rotation.z = t * 0.028;
+        if (hoverReticle.material.opacity > 0.01) hoverReticle.rotation.z = -t * 0.65;
         if (shootingStar) {
           const cycle = (t * 0.22) % 1;
           if (cycle < 0.16) {
@@ -839,6 +1148,7 @@ export async function mountAscentWorld(container, realms, onSelectRealm, visualM
       window.removeEventListener('pointerup', onPointerUp);
       dom.removeEventListener('wheel', onWheel);
       window.removeEventListener('resize', onResize);
+      if (ascentEnvRT) ascentEnvRT.dispose();
       renderer.dispose();
     });
 
@@ -958,9 +1268,47 @@ export async function mountTrophyRoom(container, item, visualModeOrLowPower = 'i
     );
     scene.add(sparks);
 
+    // V6 GLSL Holographic Pedestal Projection Cone & Fresnel Aura
+    const holoMat = createHologramBeamMaterial(THREE, colorHex, mode === 'immersive' ? 0.24 : 0.14);
+    const holoCone = new THREE.Mesh(new THREE.CylinderGeometry(1.22, 0.96, 2.55, 32, 1, true), holoMat);
+    holoCone.position.y = 0.38;
+    scene.add(holoCone);
+
+    const trophyFresnelMat = createFresnelAuraMaterial(THREE, colorHex, 1.3);
+    const trophyAura = new THREE.Mesh(new THREE.IcosahedronGeometry(1.25, 2), trophyFresnelMat);
+    trophyAura.position.y = 0.42;
+    scene.add(trophyAura);
+
+    // Interactive 360° Horizontal Drag-to-Spin with Inertia
+    let dragAngle = 0;
+    let dragVel = 0;
+    let dragging = false;
+    let prevX = 0;
+    const tDom = renderer.domElement;
+    tDom.style.cursor = 'grab';
+    const onTDown = (e) => { dragging = true; prevX = e.clientX; tDom.style.cursor = 'grabbing'; };
+    const onTMove = (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - prevX;
+      prevX = e.clientX;
+      dragVel = dx * 0.014;
+      dragAngle += dragVel;
+    };
+    const onTUp = () => { dragging = false; tDom.style.cursor = 'grab'; };
+    if (mode !== 'reduced_motion') {
+      tDom.addEventListener('pointerdown', onTDown);
+      window.addEventListener('pointermove', onTMove);
+      window.addEventListener('pointerup', onTUp);
+    }
+
     const renderFrame = (t = 0.7) => {
-      trophy.rotation.y = t * 0.65;
+      if (!dragging) { dragVel *= 0.93; dragAngle += dragVel; }
+      holoMat.uniforms.uTime.value = t;
+      trophyFresnelMat.uniforms.uTime.value = t;
+      trophy.rotation.y = t * 0.65 + dragAngle;
       trophy.position.y = 0.42 + Math.sin(t * 1.8) * 0.1;
+      trophyAura.rotation.y = -t * 0.22 + dragAngle * 0.4;
+      trophyAura.position.y = trophy.position.y;
       orbit.rotation.z = -t * 0.5;
       sparks.rotation.y = t * 0.18;
       renderer.render(scene, camera);
@@ -990,7 +1338,11 @@ export async function mountTrophyRoom(container, item, visualModeOrLowPower = 'i
 
     activeCleanups.push(() => {
       if (rafId) cancelAnimationFrame(rafId);
+      tDom.removeEventListener('pointerdown', onTDown);
+      window.removeEventListener('pointermove', onTMove);
+      window.removeEventListener('pointerup', onTUp);
       window.removeEventListener('resize', onResize);
+      if (trophyEnvRT) trophyEnvRT.dispose();
       renderer.dispose();
     });
   } catch {

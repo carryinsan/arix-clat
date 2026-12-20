@@ -1,16 +1,28 @@
 // Zero-dependency Supabase PostgREST client (server-only)
+// Properly supports BOTH new-format Supabase Secret Keys (`sb_secret_...` via `apikey` header ONLY)
+// and legacy JWT `service_role` keys (`eyJ...` via `apikey` + `Authorization: Bearer`).
 import { CONFIG } from './config.js';
 
 function buildHeaders(extra = {}) {
-  return {
-    apikey: CONFIG.supabase.secretKey,
-    Authorization: `Bearer ${CONFIG.supabase.secretKey}`,
+  const key = String(CONFIG.supabase.secretKey || '').trim();
+  const isLegacyJwt = key.startsWith('eyJ') && key.split('.').length === 3;
+  const headers = {
+    apikey: key,
     'Content-Type': 'application/json',
+    'User-Agent': 'ArixCLAT-Server/5.0 (Node.js)',
     ...extra
   };
+  // Per official Supabase docs: `sb_secret_...` keys are NOT JWTs and MUST NOT be sent
+  // in `Authorization: Bearer`, which causes PostgREST/Gateway 401/403 rejections.
+  if (isLegacyJwt) {
+    headers.Authorization = `Bearer ${key}`;
+  }
+  return headers;
 }
 
-async function request(path, options = {}) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function request(path, options = {}, attempt = 0) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs || 8000);
   try {
@@ -31,12 +43,18 @@ async function request(path, options = {}) {
       }
     }
     if (!res.ok) {
+      const code = data && typeof data === 'object' ? data.code : undefined;
+      // Retry once on transient Supabase gateway clock-skew during sb_secret_ -> JWT exchange
+      if (attempt === 0 && (code === 'PGRST303' || res.status === 502 || res.status === 503)) {
+        await sleep(350);
+        return request(path, options, 1);
+      }
       const msg =
         (data && typeof data === 'object' && (data.message || data.error || data.details)) ||
         `Database request failed (${res.status})`;
       const err = new Error(msg);
       err.status = res.status;
-      err.code = data && typeof data === 'object' ? data.code : undefined;
+      err.code = code;
       throw err;
     }
     return data;

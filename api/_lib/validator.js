@@ -1,9 +1,10 @@
-// Strict Server-Side Input Validation & Sanitization (V3)
+// Strict Server-Side Input Validation & Sanitization (V6)
 // Fixes:
 // 1. Sets vs Questions separation (never counts 3 sets as 3 questions)
 // 2. Section-wise daily accuracy support
-// 3. Strict Error section validation + taxonomy-section cross-check + realistic single-entry cap (<= 10)
-// 4. Timezone-aware default dates (Asia/Kolkata default)
+// 3. Bug 1 Fix: New errors ALWAYS start at status 'New' (status transitions exclusively via evidence-checked PATCH)
+// 4. Bug 2 Fix: New mocks ALWAYS start with autopsy_completed = false; strict blueprint section validation, duplicate key rejection, full-mock blueprint completeness & total_questions check, and blueprint_version preservation
+// 5. Strict Error section validation + taxonomy-section cross-check + realistic single-entry cap (<= 10)
 import { TAXONOMY_MAP, ERROR_STATUS_FLOW } from './taxonomy.js';
 import { getLocalIsoDate } from './time.js';
 
@@ -16,6 +17,14 @@ export const VALID_SECTIONS = new Set([
   'universal',
   'preparation'
 ]);
+
+const DEFAULT_BLUEPRINT_SECTIONS = [
+  { key: 'english', label: 'English Language', questions: 24, enabled: true },
+  { key: 'legal', label: 'Legal Reasoning', questions: 32, enabled: true },
+  { key: 'logical', label: 'Logical Reasoning', questions: 24, enabled: true },
+  { key: 'qt', label: 'Quantitative Techniques', questions: 12, enabled: true },
+  { key: 'gk', label: 'Current Affairs & GK', questions: 28, enabled: true }
+];
 
 export function clampInt(val, min = 0, max = 10000) {
   const n = Number(val);
@@ -81,8 +90,6 @@ export function validateSessionInput(body, tz = 'Asia/Kolkata', allowedSections 
     errors.push('Enter at least 1 question or set in at least one section.');
   }
 
-  // Strictly separate "sets_completed" from "questions_attempted"
-  // Never falsely report 3 sets as 3 questions!
   let totalQuestions = 0;
   let sectionCounts = {};
   let setsCompleted = 0;
@@ -108,7 +115,6 @@ export function validateSessionInput(body, tz = 'Asia/Kolkata', allowedSections 
         }
       }
     } else {
-      // Sets logged without questions_per_set => total_questions stays 0 so question-volume metrics remain unpolluted
       totalQuestions = 0;
       for (const k of Object.keys(rawSectionCounts)) {
         sectionCounts[k] = 0;
@@ -119,7 +125,6 @@ export function validateSessionInput(body, tz = 'Asia/Kolkata', allowedSections 
     totalQuestions = rawTotalUnits;
   }
 
-  // Optional section-wise accuracy breakdown: { english: { correct: 18, wrong: 2 }, ... }
   const sectionAccuracy = {};
   if (body.section_accuracy && typeof body.section_accuracy === 'object') {
     for (const [k, accObj] of Object.entries(body.section_accuracy)) {
@@ -152,7 +157,6 @@ export function validateSessionInput(body, tz = 'Asia/Kolkata', allowedSections 
       ? clampInt(body.wrong_count, 0, accuracyMax)
       : null;
 
-  // Derive aggregate correct/wrong from section_accuracy if not explicitly given
   if (correctCount === null && wrongCount === null && Object.keys(sectionAccuracy).length > 0) {
     correctCount = Object.values(sectionAccuracy).reduce((s, x) => s + x.correct, 0);
     wrongCount = Object.values(sectionAccuracy).reduce((s, x) => s + x.wrong, 0);
@@ -204,7 +208,12 @@ export function validateSessionInput(body, tz = 'Asia/Kolkata', allowedSections 
   };
 }
 
-export function validateMockInput(body, tz = 'Asia/Kolkata') {
+export function validateMockInput(body, tz = 'Asia/Kolkata', options = {}) {
+  const {
+    blueprint = null,
+    allowPreCompletedAutopsy = false // ONLY true for trusted backup restore
+  } = options || {};
+
   const errors = [];
   const name = cleanText(body.name, 140);
   if (!name) errors.push('Mock name or number is required.');
@@ -213,9 +222,24 @@ export function validateMockInput(body, tz = 'Asia/Kolkata') {
   const mockType = ['sectional', 'mini', 'full'].includes(body.mock_type)
     ? body.mock_type
     : 'full';
-  const posMark = clampFloat(body.positive_mark ?? 1, 0.25, 10);
-  const negMark = clampFloat(body.negative_mark ?? 0.25, 0, 5);
-  const durationMinutes = clampInt(body.duration_minutes ?? 120, 5, 360);
+
+  const bpSections = Array.isArray(blueprint?.sections) && blueprint.sections.length
+    ? blueprint.sections.filter((s) => s.enabled !== false)
+    : DEFAULT_BLUEPRINT_SECTIONS;
+  const allowedBpMap = new Map(bpSections.map((s) => [String(s.key).toLowerCase(), s]));
+  const bpTotalQuestions = Number(
+    blueprint?.total_questions || bpSections.reduce((sum, s) => sum + Number(s.questions || 0), 0)
+  );
+  const blueprintKey = cleanText(blueprint?.blueprint_key || body.blueprint_id, 64) || 'clat-standard-120';
+  const blueprintVersion = cleanText(
+    body.blueprint_version ||
+      `${blueprintKey}@${bpTotalQuestions}q@${blueprint?.positive_mark ?? 1}:${blueprint?.negative_mark ?? 0.25}`,
+    96
+  );
+
+  const posMark = clampFloat(body.positive_mark ?? blueprint?.positive_mark ?? 1, 0.25, 10);
+  const negMark = clampFloat(body.negative_mark ?? blueprint?.negative_mark ?? 0.25, 0, 5);
+  const durationMinutes = clampInt(body.duration_minutes ?? blueprint?.duration_minutes ?? 120, 5, 360);
   const difficulty =
     body.difficulty !== undefined && body.difficulty !== null && body.difficulty !== ''
       ? clampInt(body.difficulty, 1, 5)
@@ -234,6 +258,7 @@ export function validateMockInput(body, tz = 'Asia/Kolkata') {
   const rawSections = Array.isArray(body.sections) ? body.sections : [];
   if (!rawSections.length) errors.push('At least one section result is required.');
 
+  const seenKeys = new Set();
   const sections = [];
   let totalQuestions = 0;
   let totalAttempted = 0;
@@ -246,11 +271,30 @@ export function validateMockInput(body, tz = 'Asia/Kolkata') {
 
   for (const s of rawSections) {
     const key = cleanText(s.section_key, 40).toLowerCase();
-    const label = cleanText(s.section_label || s.section_key, 80);
+    if (!key) {
+      errors.push('Every mock section must specify a valid section_key.');
+      continue;
+    }
+    if (!allowedBpMap.has(key)) {
+      errors.push(`Unknown or disabled section key "${key}". Allowed blueprint sections: ${[...allowedBpMap.keys()].join(', ')}.`);
+      continue;
+    }
+    if (seenKeys.has(key)) {
+      errors.push(`Duplicate section key "${key}" in mock submission.`);
+      continue;
+    }
+    seenKeys.add(key);
+
+    const bpSec = allowedBpMap.get(key);
+    const label = cleanText(s.section_label || bpSec?.label || key, 80);
     const total = clampInt(s.total_questions, 0, 300);
     const correct = clampInt(s.correct, 0, 300);
     const wrong = clampInt(s.wrong, 0, 300);
     if (total === 0 && correct === 0 && wrong === 0) continue;
+    if (total <= 0) {
+      errors.push(`${label}: total_questions must be greater than 0.`);
+      continue;
+    }
     if (correct + wrong > total) {
       errors.push(`${label}: Correct (${correct}) + Wrong (${wrong}) exceeds section total (${total}).`);
     }
@@ -292,7 +336,23 @@ export function validateMockInput(body, tz = 'Asia/Kolkata') {
   }
 
   if (!sections.length) {
-    errors.push('Enter results for at least one active section.');
+    errors.push('Enter results for at least one active blueprint section.');
+  }
+
+  // Strict full-mock completeness & blueprint total_questions verification
+  if (mockType === 'full' && !allowPreCompletedAutopsy) {
+    const providedKeys = new Set(sections.map((s) => s.section_key));
+    const missingKeys = [...allowedBpMap.keys()].filter((k) => !providedKeys.has(k));
+    if (missingKeys.length > 0) {
+      errors.push(
+        `Full mock must include all enabled blueprint sections. Missing: ${missingKeys.join(', ')}. Log as "sectional" or "mini" if partial.`
+      );
+    }
+    if (bpTotalQuestions > 0 && totalQuestions !== bpTotalQuestions) {
+      errors.push(
+        `Full mock total questions (${totalQuestions}) must match active blueprint total (${bpTotalQuestions}). Update your blueprint or log as "mini"/"sectional".`
+      );
+    }
   }
 
   totalScore = Number(totalScore.toFixed(2));
@@ -303,6 +363,9 @@ export function validateMockInput(body, tz = 'Asia/Kolkata') {
     totalQuestions > 0 ? Number(((totalAttempted / totalQuestions) * 100).toFixed(2)) : 0;
   const negativeMarks = Number((totalWrong * negMark).toFixed(2));
 
+  // Bug 2 Fix: Always force autopsy_completed = false on creation (cannot pre-declare analysed!)
+  const autopsyCompleted = allowPreCompletedAutopsy ? Boolean(body.autopsy_completed) : false;
+
   return {
     valid: errors.length === 0,
     errors,
@@ -311,7 +374,7 @@ export function validateMockInput(body, tz = 'Asia/Kolkata') {
       provider,
       mock_date: mockDate,
       mock_type: mockType,
-      blueprint_id: cleanText(body.blueprint_id, 64) || 'clat-standard-120',
+      blueprint_id: blueprintVersion,
       total_questions: totalQuestions,
       duration_minutes: durationMinutes,
       time_taken_minutes: totalTimeRecorded > 0 ? totalTimeRecorded : null,
@@ -330,7 +393,7 @@ export function validateMockInput(body, tz = 'Asia/Kolkata') {
       cohort_percentile: cohortPercentile,
       cohort_rank: cohortRank,
       notes: cleanText(body.notes, 800),
-      autopsy_completed: Boolean(body.autopsy_completed),
+      autopsy_completed: autopsyCompleted,
       self_reported: true,
       force_duplicate: Boolean(body.force_duplicate),
       sections
@@ -338,7 +401,8 @@ export function validateMockInput(body, tz = 'Asia/Kolkata') {
   };
 }
 
-export function validateErrorInput(body, tz = 'Asia/Kolkata', allowedSections = null) {
+export function validateErrorInput(body, tz = 'Asia/Kolkata', allowedSections = null, options = {}) {
+  const { allowStatus = false } = options || {};
   const errors = [];
   const section = cleanText(body.section, 40).toLowerCase();
   const validSectionSet = allowedSections ? new Set([...VALID_SECTIONS, ...allowedSections]) : VALID_SECTIONS;
@@ -375,7 +439,10 @@ export function validateErrorInput(body, tz = 'Asia/Kolkata', allowedSections = 
   const confidence = ['High', 'Medium', 'Low'].includes(body.confidence)
     ? body.confidence
     : 'Medium';
-  const status = ERROR_STATUS_FLOW.includes(body.status) ? body.status : 'New';
+
+  // Bug 1 Fix: Newly created errors MUST ALWAYS start at 'New'.
+  // Status transitions happen exclusively via the mastery-verified PATCH /api/errors/:id endpoint.
+  const status = allowStatus && ERROR_STATUS_FLOW.includes(body.status) ? body.status : 'New';
 
   const rawCount = body.count ?? body.occurrence_count ?? 1;
   const numCount = Number(rawCount);
