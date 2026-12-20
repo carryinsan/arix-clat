@@ -6,6 +6,11 @@ import {
   formatReadableDate,
   getToken,
   setToken,
+  hasPresenceCookie,
+  touchSessionActivity,
+  getCachedState,
+  setCachedState,
+  clearCachedState,
   getOfflineQueue,
   removeSyncedOfflineItems,
   getSavedVisualMode,
@@ -66,14 +71,17 @@ const app = {
     if (appState) renderCurrentView();
   },
 
-  async refreshState(rerender = true) {
+  async refreshState(rerender = true, { fresh = false } = {}) {
     try {
-      appState = await apiFetch('/api/bootstrap?fresh=1');
+      const endpoint = fresh ? '/api/bootstrap?fresh=1' : '/api/bootstrap';
+      appState = await apiFetch(endpoint);
+      setCachedState(appState);
+      touchSessionActivity();
       if (appState?.profile?.visual_mode) {
         setSavedVisualMode(appState.profile.visual_mode);
       }
       applyProfileChrome(appState);
-      setConnStatus(true, 'Supabase + Redis Live');
+      setConnStatus(true, 'Synced · 10d Session');
       if (rerender) renderCurrentView();
     } catch (err) {
       if (err.status === 401 && (err.data?.auth_required || err.data?.pin_required)) {
@@ -326,7 +334,9 @@ function wireChromeEvents() {
   });
 
   document.getElementById('signout-btn')?.addEventListener('click', () => {
+    apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setToken('');
+    clearCachedState();
     appState = null;
     destroyAllCharts();
     cleanup3DScenes();
@@ -344,9 +354,32 @@ function wireChromeEvents() {
 
 wireChromeEvents();
 app.updateOfflineBadge();
-if (!getToken()) {
+
+const initialToken = getToken();
+const hasCookie = hasPresenceCookie();
+
+if (!initialToken && !hasCookie) {
   setConnStatus(false, 'Sign In Required');
   showAuthGate('login');
 } else {
-  app.refreshState().then(() => syncOfflineQueue());
+  // Instant smart render from local cache (Stale-While-Revalidate) while fresh data loads
+  const cached = getCachedState();
+  if (cached) {
+    try {
+      appState = cached;
+      if (cached?.profile?.visual_mode) setSavedVisualMode(cached.profile.visual_mode);
+      applyProfileChrome(cached);
+      setConnStatus(true, 'Refreshing...');
+      renderCurrentView();
+    } catch {
+      clearCachedState();
+    }
+  }
+  touchSessionActivity();
+  app.refreshState(true, { fresh: false })
+    .then(() => syncOfflineQueue())
+    .catch(() => {
+      setConnStatus(false, 'Sign In Required');
+      showAuthGate('login');
+    });
 }

@@ -1,5 +1,5 @@
 // Single Consolidated Vercel Serverless Function for ArixCLAT V3 (1/12 Hobby Plan Limit)
-import { CONFIG, hashPassword, verifyPassword, signUserToken, verifyUserToken, hashPin } from './_lib/config.js';
+import { CONFIG, SESSION_COOKIE_NAME, SESSION_PRESENCE_COOKIE, SESSION_MAX_AGE_SECONDS, hashPassword, verifyPassword, signUserToken, verifyUserToken, hashPin } from './_lib/config.js';
 import { evaluateSessionIntegrity, evaluateErrorResolutionEvidence } from './_lib/integrity.js';
 import { db as defaultDb } from './_lib/supabase.js';
 import { redis as defaultRedis } from './_lib/redis.js';
@@ -199,6 +199,51 @@ function createUserScopedRedis(rootRedis, userId) {
   };
 }
 
+function parseCookies(req) {
+  const raw = req.headers?.cookie || '';
+  const out = {};
+  if (!raw) return out;
+  for (const part of String(raw).split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req) {
+  const proto = req.headers?.['x-forwarded-proto'];
+  if (typeof proto === 'string' && proto.includes('https')) return true;
+  return Boolean(req.socket?.encrypted);
+}
+
+function setSlidingSessionCookies(req, res, token) {
+  if (!res || typeof res.setHeader !== 'function') return;
+  const secure = isHttpsRequest(req) ? '; Secure' : '';
+  const cookies = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${SESSION_MAX_AGE_SECONDS}; HttpOnly; SameSite=Lax${secure}`,
+    `${SESSION_PRESENCE_COOKIE}=1; Path=/; Max-Age=${SESSION_MAX_AGE_SECONDS}; SameSite=Lax${secure}`
+  ];
+  res.setHeader('Set-Cookie', cookies);
+  res.setHeader('X-Arix-Refresh-Token', token);
+  res.setHeader('Access-Control-Expose-Headers', 'X-Arix-Refresh-Token');
+}
+
+function clearSessionCookies(req, res) {
+  if (!res || typeof res.setHeader !== 'function') return;
+  const secure = isHttpsRequest(req) ? '; Secure' : '';
+  res.setHeader('Set-Cookie', [
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure}`,
+    `${SESSION_PRESENCE_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax${secure}`
+  ]);
+}
+
 function extractAuthToken(req) {
   const headerToken = req.headers?.['x-arix-token'];
   if (typeof headerToken === 'string' && headerToken.trim()) return headerToken.trim();
@@ -206,6 +251,8 @@ function extractAuthToken(req) {
   if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
     return authHeader.slice(7).trim();
   }
+  const cookies = parseCookies(req);
+  if (cookies[SESSION_COOKIE_NAME]) return cookies[SESSION_COOKIE_NAME];
   return '';
 }
 
@@ -791,9 +838,12 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
         await userCtx.getPrimaryProfile();
         await userCtx.getActiveBlueprint();
 
+        const newToken = signUserToken(user.id, user.email);
+        setSlidingSessionCookies(req, res, newToken);
         return sendJson(res, 201, {
           authorized: true,
-          token: signUserToken(user.id, user.email),
+          token: newToken,
+          expires_in_days: 10,
           user: { id: user.id, email: user.email, aspirant_name: user.aspirant_name }
         });
       }
@@ -818,14 +868,23 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           return sendJson(res, 401, { error: 'Invalid email or password.' });
         }
 
+        const newToken = signUserToken(user.id, user.email);
+        setSlidingSessionCookies(req, res, newToken);
         return sendJson(res, 200, {
           authorized: true,
-          token: signUserToken(user.id, user.email),
+          token: newToken,
+          expires_in_days: 10,
           user: { id: user.id, email: user.email, aspirant_name: user.aspirant_name }
         });
       }
 
-      // Authenticate bearer/header session token for all protected routes
+      // Sign out & clear sliding 10-day session cookies immediately
+      if (pathname === '/api/auth/logout' && method === 'POST') {
+        clearSessionCookies(req, res);
+        return sendJson(res, 200, { logged_out: true });
+      }
+
+      // Authenticate bearer/header/cookie session token for all protected routes
       const rawToken = extractAuthToken(req);
       const tokenData = verifyUserToken(rawToken);
       if (!tokenData) {
@@ -844,9 +903,15 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
         });
       }
 
+      // Sliding 10-day inactivity renewal: every authenticated return extends session by another 10 days
+      const refreshedToken = signUserToken(currentUser.id, currentUser.email);
+      setSlidingSessionCookies(req, res, refreshedToken);
+
       if (pathname === '/api/auth/me' && method === 'GET') {
         return sendJson(res, 200, {
           authorized: true,
+          token: refreshedToken,
+          expires_in_days: 10,
           user: { id: currentUser.id, email: currentUser.email, aspirant_name: currentUser.aspirant_name }
         });
       }

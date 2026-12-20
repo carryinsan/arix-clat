@@ -162,3 +162,46 @@ export function renderSkillRadarChart(canvasId, dimensions) {
     }
   });
 }
+
+// V8 Compatibility Export: accepts (canvasId, dailyLogs, blueprint) directly from analytics.js
+export function renderSectionBalanceChart(canvasId, dailyLogs = [], blueprint = null) {
+  const defaultTargets = [
+    { key: 'english', label: 'English', target_pct: 20 },
+    { key: 'legal', label: 'Legal', target_pct: 27 },
+    { key: 'logical', label: 'Logical', target_pct: 20 },
+    { key: 'quantitative', label: 'QT', target_pct: 10 },
+    { key: 'gk', label: 'GK', target_pct: 23 }
+  ];
+
+  let targets = defaultTargets;
+  if (blueprint && Array.isArray(blueprint.sections) && blueprint.sections.length) {
+    const bpTotal = blueprint.sections.reduce((s, x) => s + Number(x.expected_questions || x.questions || 0), 0) || 120;
+    targets = blueprint.sections.map((sec) => ({
+      key: String(sec.key || sec.section_key || '').toLowerCase(),
+      label: sec.label || sec.section_label || sec.key,
+      target_pct: Math.round(((Number(sec.expected_questions || sec.questions || 0)) / bpTotal) * 100)
+    }));
+  }
+
+  const counts = {};
+  let grandTotal = 0;
+  for (const log of Array.isArray(dailyLogs) ? dailyLogs : []) {
+    const breakdown = log?.section_breakdown || log?.sections || null;
+    if (breakdown && typeof breakdown === 'object') {
+      for (const [k, v] of Object.entries(breakdown)) {
+        const key = String(k).toLowerCase();
+        const q = Number(typeof v === 'object' ? (v.questions ?? v.total_questions ?? v.attempted ?? 0) : v) || 0;
+        counts[key] = (counts[key] || 0) + q;
+        grandTotal += q;
+      }
+    }
+  }
+
+  const balanceDetail = targets.map((t) => ({
+    label: t.label,
+    target_pct: t.target_pct,
+    actual_pct: grandTotal > 0 ? Math.round(((counts[t.key] || 0) / grandTotal) * 100) : 0
+  }));
+
+  return renderBalanceChart(canvasId, balanceDetail);
+}

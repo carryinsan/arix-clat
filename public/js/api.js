@@ -1,8 +1,11 @@
-// Frontend API Client (V3) — Zero secrets in browser; Vault PIN, Persistent Visual Mode & Lossless Offline Queue
+// Frontend API Client (V8) — Sliding 10-day inactivity cookie/token, Instant SWR Cache & Lossless Offline Queue
 
 const TOKEN_KEY = 'arix_vault_token';
+const LAST_ACTIVE_KEY = 'arix_last_active_at';
+const STATE_CACHE_KEY = 'arix_state_cache_v8';
 const OFFLINE_KEY = 'arix_offline_queue';
 const VISUAL_MODE_KEY = 'arix_visual_mode';
+const INACTIVITY_MAX_MS = 10 * 24 * 60 * 60 * 1000; // 10 days of inactivity
 
 export function esc(val) {
   return String(val ?? '')
@@ -34,13 +37,77 @@ export function formatReadableDate(iso) {
   }
 }
 
+export function hasPresenceCookie() {
+  try {
+    return /(?:^|;\s*)arix_session_active=1(?:;|$)/.test(document.cookie || '');
+  } catch {
+    return false;
+  }
+}
+
+export function touchSessionActivity() {
+  try {
+    localStorage.setItem(LAST_ACTIVE_KEY, String(Date.now()));
+  } catch {}
+}
+
 export function getToken() {
-  return localStorage.getItem(TOKEN_KEY) || '';
+  try {
+    const token = localStorage.getItem(TOKEN_KEY) || '';
+    if (!token) return '';
+    const lastActive = Number(localStorage.getItem(LAST_ACTIVE_KEY) || 0);
+    if (lastActive && Date.now() - lastActive > INACTIVITY_MAX_MS) {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(LAST_ACTIVE_KEY);
+      localStorage.removeItem(STATE_CACHE_KEY);
+      return '';
+    }
+    return token;
+  } catch {
+    return '';
+  }
 }
 
 export function setToken(token) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_KEY, token);
+      touchSessionActivity();
+    } else {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(LAST_ACTIVE_KEY);
+      localStorage.removeItem(STATE_CACHE_KEY);
+    }
+  } catch {}
+}
+
+export function getCachedState() {
+  try {
+    const lastActive = Number(localStorage.getItem(LAST_ACTIVE_KEY) || 0);
+    if (lastActive && Date.now() - lastActive > INACTIVITY_MAX_MS) {
+      localStorage.removeItem(STATE_CACHE_KEY);
+      return null;
+    }
+    const raw = localStorage.getItem(STATE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && parsed.data && parsed.saved_at ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedState(data) {
+  try {
+    if (!data || typeof data !== 'object') return;
+    localStorage.setItem(STATE_CACHE_KEY, JSON.stringify({ saved_at: Date.now(), data }));
+  } catch {}
+}
+
+export function clearCachedState() {
+  try {
+    localStorage.removeItem(STATE_CACHE_KEY);
+  } catch {}
 }
 
 export function getSavedVisualMode() {
@@ -74,7 +141,6 @@ export function enqueueOffline(type, payload) {
   return q.length;
 }
 
-// Lossless selective removal: ONLY removes confirmed synced client_ids (never wipes unsynced tail or failed items)
 export function removeSyncedOfflineItems(syncedIds = []) {
   const syncedSet = new Set(syncedIds);
   const remaining = getOfflineQueue().filter((item) => !syncedSet.has(item.client_id));
@@ -95,9 +161,16 @@ export async function apiFetch(path, { method = 'GET', body, signal } = {}) {
   const res = await fetch(path, {
     method,
     headers,
+    credentials: 'same-origin',
     body: body !== undefined ? JSON.stringify(body) : undefined,
     signal
   });
+
+  // Sync sliding 10-day token renewal from server on every authenticated request
+  const refreshedToken = res.headers?.get?.('X-Arix-Refresh-Token');
+  if (refreshedToken) {
+    setToken(refreshedToken);
+  }
 
   let data = {};
   try {

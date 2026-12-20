@@ -58,10 +58,18 @@ export function verifyPassword(password, storedHash) {
   return crypto.timingSafeEqual(derived, expected);
 }
 
-// Multi-user HMAC-SHA256 signed session tokens (valid 30 days)
+// Sliding 10-day inactivity session constants
+export const SESSION_COOKIE_NAME = 'arix_vault_token';
+export const SESSION_PRESENCE_COOKIE = 'arix_session_active';
+export const SESSION_MAX_AGE_DAYS = 10;
+export const SESSION_MAX_AGE_SECONDS = SESSION_MAX_AGE_DAYS * 24 * 60 * 60; // 864000s (10 days)
+export const SESSION_MAX_AGE_MS = SESSION_MAX_AGE_SECONDS * 1000;
+
+// Multi-user HMAC-SHA256 signed session tokens (valid for 10 days of inactivity; refreshed on return)
 export function signUserToken(userId, email) {
+  const now = Date.now();
   const payload = Buffer.from(
-    JSON.stringify({ uid: String(userId), em: String(email).toLowerCase(), iat: Date.now() })
+    JSON.stringify({ uid: String(userId), em: String(email).toLowerCase(), iat: now, exp: now + SESSION_MAX_AGE_MS })
   ).toString('base64url');
   const sig = crypto
     .createHmac('sha256', CONFIG.security.signingSecret)
@@ -81,9 +89,10 @@ export function verifyUserToken(token) {
   if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) return null;
   try {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    const maxAgeMs = 30 * 24 * 60 * 60 * 1000; // 30 days
-    if (!parsed.uid || Date.now() - Number(parsed.iat || 0) > maxAgeMs) return null;
-    return { userId: String(parsed.uid), email: String(parsed.em || '') };
+    if (!parsed.uid) return null;
+    const iat = Number(parsed.iat || 0);
+    if (Date.now() - iat > SESSION_MAX_AGE_MS) return null;
+    return { userId: String(parsed.uid), email: String(parsed.em || ''), iat };
   } catch {
     return null;
   }
