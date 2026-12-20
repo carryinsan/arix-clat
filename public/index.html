@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ArixCLAT — Personal CLAT 2028 Performance Intelligence</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://esm.sh/three@0.169.0"
+      }
+    }
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js" defer></script>
+</head>
+<body class="theme-cyber-navy">
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="ambient-orb orb-1"></div>
+    <div class="ambient-orb orb-2"></div>
+    <div class="ambient-grid"></div>
+  </div>
+
+  <!-- Vault PIN Gate Modal (only shown when user has enabled a personal PIN) -->
+  <div id="pin-gate" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Vault Passcode">
+    <div class="glass-card modal-box pin-box">
+      <div class="brand-mark-lg">ARIX<span>CLAT</span></div>
+      <h2>Personal Vault Locked</h2>
+      <p class="muted">Enter your personal Vault PIN to access your CLAT 2028 performance intelligence.</p>
+      <form id="pin-gate-form">
+        <input id="pin-gate-input" type="password" autocomplete="current-password" placeholder="Enter Vault PIN" required />
+        <p id="pin-gate-error" class="error-text hidden"></p>
+        <button type="submit" class="btn btn-primary btn-full">Unlock Command Center</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Cinematic 3D Level-Up Overlay -->
+  <div id="levelup-overlay" class="levelup-overlay hidden" role="dialog" aria-modal="true">
+    <canvas id="levelup-canvas"></canvas>
+    <div class="levelup-content">
+      <div class="levelup-kicker">RANK ASCENSION COMPLETE</div>
+      <div id="levelup-emblem" class="levelup-emblem">LVL 2</div>
+      <h1 id="levelup-title" class="levelup-title">PATHFINDER</h1>
+      <p id="levelup-sub" class="levelup-sub">New cosmetic realm aura and Command Center prestige unlocked.</p>
+      <button id="levelup-close" class="btn btn-gold">Continue Ascent</button>
+    </div>
+  </div>
+
+  <!-- Generic Confirmation / Autopsy Modal -->
+  <div id="app-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="glass-card modal-box modal-lg">
+      <div class="modal-header">
+        <h3 id="modal-title">Details</h3>
+        <button id="modal-close" class="icon-btn" aria-label="Close">&times;</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <div class="app-shell">
+    <!-- Left Navigation Rail -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-lockup">
+          <div class="brand-sigil">A</div>
+          <div>
+            <div class="brand-name">ARIX<span>CLAT</span></div>
+            <div class="brand-sub">PERSONAL INTELLIGENCE</div>
+          </div>
+        </div>
+        <button id="sidebar-close" class="icon-btn mobile-only" aria-label="Close navigation">&times;</button>
+      </div>
+
+      <div class="profile-mini" id="sidebar-profile">
+        <div class="profile-rank-row">
+          <span class="rank-pill" id="nav-rank-title">LVL 1 · INITIATE</span>
+          <span class="confidence-pill conf-low" id="nav-confidence">LOW DATA</span>
+        </div>
+        <div class="xp-bar-track">
+          <div class="xp-bar-fill" id="nav-xp-fill" style="width: 0%"></div>
+        </div>
+        <div class="currency-strip">
+          <span title="Account Progression XP"><strong id="nav-xp">0</strong> XP</span>
+          <span class="shard-text" title="Cosmetic Arix Shards"><strong id="nav-shards">0</strong> Shards</span>
+          <span class="mastery-text" title="Evidence-Based Mastery Points"><strong id="nav-mastery">0</strong> Mastery</span>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="nav-list">
+        <button class="nav-item active" data-route="dashboard"><span>Command Center</span></button>
+        <button class="nav-item" data-route="daily-pulse"><span>Daily Pulse</span><em class="nav-tag">30s</em></button>
+        <button class="nav-item" data-route="mocks"><span>Mock Intelligence</span></button>
+        <button class="nav-item" data-route="errors"><span>Error Vault</span></button>
+        <button class="nav-item" data-route="analytics"><span>Performance Twin</span></button>
+        <button class="nav-item" data-route="analyst"><span>AI Analyst</span><em class="nav-tag ai">AI</em></button>
+        <button class="nav-item" data-route="ascent"><span>3D Arix Ascent</span><em class="nav-tag g3d">3D</em></button>
+        <button class="nav-item" data-route="vault"><span>3D Trophy Vault</span><em class="nav-tag gold">90</em></button>
+        <button class="nav-item" data-route="reports"><span>Reports &amp; PDF</span></button>
+        <button class="nav-item" data-route="settings"><span>Blueprint &amp; Vault</span></button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-dot-row">
+          <span class="status-dot" id="conn-dot"></span>
+          <span id="conn-label">Connecting...</span>
+        </div>
+        <div class="offline-queue-badge hidden" id="offline-badge">
+          <span id="offline-count">0</span> offline queued · <button id="sync-now-btn" class="link-btn">Sync</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Viewport -->
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="menu-toggle" class="icon-btn mobile-only" aria-label="Open menu">&#9776;</button>
+          <div>
+            <h1 id="page-title" class="page-title">Command Center</h1>
+            <div id="page-date" class="page-date">Loading local date...</div>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span class="honest-badge" title="All metrics are strictly derived from self-reported records">Self-Reported Data</span>
+          <button class="btn btn-primary btn-sm" data-quick-route="daily-pulse">+ Log Questions</button>
+          <button class="btn btn-outline btn-sm" data-quick-route="mocks">+ Add Mock</button>
+          <button class="btn btn-outline btn-sm" data-quick-route="errors">+ Log Error</button>
+        </div>
+      </header>
+
+      <main id="view-root" class="view-root">
+        <div class="loading-state">
+          <div class="spinner"></div>
+          <p>Initializing ArixCLAT Performance Intelligence Engine...</p>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
