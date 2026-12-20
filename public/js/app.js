@@ -4,6 +4,7 @@ import {
   esc,
   localIsoDate,
   formatReadableDate,
+  getToken,
   setToken,
   getOfflineQueue,
   removeSyncedOfflineItems,
@@ -343,4 +344,9 @@ function wireChromeEvents() {
 
 wireChromeEvents();
 app.updateOfflineBadge();
-app.refreshState().then(() => syncOfflineQueue());
+if (!getToken()) {
+  setConnStatus(false, 'Sign In Required');
+  showAuthGate('login');
+} else {
+  app.refreshState().then(() => syncOfflineQueue());
+}

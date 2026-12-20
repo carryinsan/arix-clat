@@ -16,7 +16,7 @@ import {
   computePersonalPerformanceTwin
 } from '../api/_lib/analytics.js';
 import { getLocalIsoDate } from '../api/_lib/time.js';
-import { createHandler } from '../api/[...path].js';
+import { createHandler } from '../api/index.js';
 
 const ROOT = path.resolve(process.cwd());
 
@@ -294,7 +294,7 @@ console.log('\n=== ARIXCLAT V7 RED-TEAM & SCHEMA-STRICT AUDIT ===\n');
 // Test 1: Syntax check all JS files
 await test('All API and frontend JS files pass node --check', async () => {
   const jsFiles = [
-    'api/[...path].js',
+    'api/index.js',
     ...fs.readdirSync(path.join(ROOT, 'api/_lib')).map((f) => `api/_lib/${f}`),
     ...fs.readdirSync(path.join(ROOT, 'public/js')).filter((f) => f.endsWith('.js')).map((f) => `public/js/${f}`),
     ...fs.readdirSync(path.join(ROOT, 'public/js/views')).filter((f) => f.endsWith('.js')).map((f) => `public/js/views/${f}`)
@@ -657,6 +657,54 @@ await test('V7 3D Ultra-Premium shaders and Email+Password Auth UI elements pres
   assert.ok(scene.includes('astroFloorMat'), 'V7 Trophy Room Astrolabe Floor present');
   assert.ok(scene.includes('diamondDust'), 'V7 Trophy Room Diamond Dust present');
   assert.ok(scene.includes("mode === 'reduced_motion'"), 'Reduced motion static guard preserved');
+});
+
+
+// Test 13: Vercel Multi-Segment Rewrite Routing (/api/index.js?__arix_path=...)
+await test('Vercel multi-segment rewrites route /api/auth/signup, /api/auth/login, /api/bootstrap, /api/sessions/:id cleanly', async () => {
+  const vj = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
+  assert.ok(vj.functions['api/index.js'], 'vercel.json must configure api/index.js');
+  assert.equal(vj.rewrites[0].source, '/api/(.*)', 'First rewrite must catch all /api/(.*)');
+  assert.equal(vj.rewrites[0].destination, '/api/index.js?__arix_path=$1', 'First rewrite must forward to /api/index.js?__arix_path=$1');
+
+  const db = makeSchemaStrictMockDb();
+  const redis = makeMockRedis();
+  const handler = createHandler({ db, redis });
+
+  // Simulate exact Vercel rewrite URL for 2-segment /api/auth/signup
+  const su = await callApi(handler, {
+    method: 'POST',
+    url: '/api/index.js?__arix_path=auth/signup',
+    body: { email: 'verceltest@example.com', password: 'Password123', aspirant_name: 'Vercel Tester' }
+  });
+  assert.equal(su.status, 201, `Rewritten /api/auth/signup must return 201, got ${su.status}: ${JSON.stringify(su.json)}`);
+  const tok = su.json.token;
+
+  // Simulate exact Vercel rewrite URL for 2-segment /api/auth/login
+  const li = await callApi(handler, {
+    method: 'POST',
+    url: '/api/index.js?__arix_path=auth/login',
+    body: { email: 'verceltest@example.com', password: 'Password123' }
+  });
+  assert.equal(li.status, 200, 'Rewritten /api/auth/login must return 200');
+
+  // Simulate exact Vercel rewrite URL for /api/bootstrap?fresh=1
+  const bs = await callApi(handler, {
+    method: 'GET',
+    url: '/api/index.js?__arix_path=bootstrap&fresh=1',
+    token: tok
+  });
+  assert.equal(bs.status, 200, 'Rewritten /api/bootstrap?fresh=1 must return 200');
+  assert.equal(bs.json.profile.aspirant_name, 'Vercel Tester');
+
+  // Simulate exact Vercel rewrite URL for 2-segment /api/sessions/nonexistent
+  const del = await callApi(handler, {
+    method: 'DELETE',
+    url: '/api/index.js?__arix_path=sessions/nonexistent',
+    token: tok
+  });
+  assert.equal(del.status, 404, 'Rewritten /api/sessions/:id must reach session handler and return 404 JSON');
+  assert.ok(del.json.error, '404 must be JSON from handler, not plain-text edge 404');
 });
 
 console.log(`\n=== AUDIT COMPLETE: ${passed} passed, ${failed} failed ===\n`);

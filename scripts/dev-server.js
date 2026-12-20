@@ -1,9 +1,9 @@
-// Local development server mimicking Vercel native routing (public/ static + api/[...path].js)
+// Local development server mimicking Vercel native routing (public/ static + api/index.js)
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import apiHandler from '../api/[...path].js';
+import apiHandler from '../api/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');

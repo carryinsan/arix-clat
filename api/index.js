@@ -719,7 +719,11 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
     try {
       const urlObj = new URL(req.url || '/', `http://${req.headers?.host || 'localhost'}`);
       let pathname = urlObj.pathname.replace(/\/+$/, '') || '/';
-      if (!pathname.startsWith('/api/') && pathname !== '/api') {
+      const rewritePath = urlObj.searchParams.get('__arix_path') || req.query?.__arix_path || '';
+      if (rewritePath) {
+        const cleanSeg = (Array.isArray(rewritePath) ? rewritePath.join('/') : String(rewritePath)).replace(/^\/+|\/+$/g, '');
+        pathname = cleanSeg ? `/api/${cleanSeg}` : '/api';
+      } else if (pathname === '/api/index' || pathname === '/api/index.js' || (!pathname.startsWith('/api/') && pathname !== '/api')) {
         const qp = req.query?.path ?? urlObj.searchParams.getAll('path');
         const seg = Array.isArray(qp) ? qp.filter(Boolean).join('/') : typeof qp === 'string' ? qp : '';
         if (seg) pathname = `/api/${seg.replace(/^\/+|\/+$/g, '')}`;
