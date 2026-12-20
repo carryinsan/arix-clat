@@ -281,7 +281,7 @@ export function computeMasteryPoints({ mocks, errorLogs, dimensions, consistency
   if (fullMocks.length >= 4 && dimensions.section_consistency_sd <= 6) mastery += 60;
   if (dimensions.practice_volume >= 300 && dimensions.practice_balance_score >= 75) mastery += 40;
   if (consistency.total_active_days >= 20 && consistency.monthly_rhythm_pct >= 75) mastery += 35;
-  const ledgerPts = (masteryRecords || []).reduce((s, r) => s + Number(r.points || 0), 0);
+  const ledgerPts = (masteryRecords || []).reduce((s, r) => s + Number(r.mastery_points ?? r.points ?? 0), 0);
   mastery += ledgerPts;
   return Math.max(0, Math.round(mastery));
 }

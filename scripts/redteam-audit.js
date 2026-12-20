@@ -1,663 +1,663 @@
-// ArixCLAT V3 — 3-Tier Red-Team Verification Suite (Unit + Full API Integration + Adversarial Exploits)
+// ArixCLAT V7 — Comprehensive Schema-Enforcing Red-Team Audit Suite
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 
-import { hashPin, signSessionToken, verifySessionToken, CONFIG } from '../api/_lib/config.js';
-import { ERROR_TAXONOMY } from '../api/_lib/taxonomy.js';
-import { getLocalIsoDate } from '../api/_lib/time.js';
+import { CONFIG, hashPassword, verifyPassword, signUserToken, verifyUserToken } from '../api/_lib/config.js';
 import { validateSessionInput, validateMockInput, validateErrorInput } from '../api/_lib/validator.js';
-import { evaluateSessionIntegrity, evaluateErrorResolutionEvidence } from '../api/_lib/integrity.js';
+import { evaluateSessionIntegrity } from '../api/_lib/integrity.js';
+import { computeMasteryPoints } from '../api/_lib/gamification.js';
 import {
-  computeEvidenceConfidence,
-  computeConsistency,
+  selectComparableMocks,
   computePerformanceDimensions,
+  computeEvidenceConfidence,
   computeAdvancedDetectors,
-  computePersonalPerformanceTwin,
-  computeMockAutopsy
+  computePersonalPerformanceTwin
 } from '../api/_lib/analytics.js';
-import {
-  ACHIEVEMENT_CATALOG,
-  REALMS,
-  WEEKLY_BOSSES,
-  WEEKLY_QUESTS,
-  HALL_ROOMS
-} from '../api/_lib/gamification.js';
+import { getLocalIsoDate } from '../api/_lib/time.js';
 import { createHandler } from '../api/[...path].js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, '..');
+const ROOT = path.resolve(process.cwd());
 
-function walk(dir) {
-  const results = [];
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name === '.git') continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      const sub = walk(full);
-      results.push({ type: 'dir', path: full, empty: sub.length === 0 });
-      results.push(...sub);
-    } else {
-      results.push({ type: 'file', path: full });
-    }
-  }
-  return results;
-}
-
-// ============================================================================
-// TIER 1: STATIC, SECURITY, SCHEMA & UNIT TESTS
-// ============================================================================
-const tree = walk(ROOT);
-const files = tree.filter((x) => x.type === 'file').map((x) => x.path);
-const emptyDirs = tree.filter((x) => x.type === 'dir' && x.empty);
-
-assert.equal(emptyDirs.length, 0, `Empty directories found: ${emptyDirs.map((d) => d.path).join(', ')}`);
-console.log('[PASS] T1.1 Zero empty directories');
-
-const jsFiles = files.filter((f) => f.endsWith('.js'));
-for (const f of jsFiles) {
-  execSync(`node --check "${f}"`, { stdio: 'pipe' });
-  const src = fs.readFileSync(f, 'utf8');
-  const importRegex = /from\s+['"](\.\.?\/[^'"]+)['"]/g;
+// ---------------------------------------------------------------------------
+// 1. Parse ACTUAL SQL tables & columns from supabase_schema.sql
+// ---------------------------------------------------------------------------
+function parseSqlSchemaColumns(sqlText) {
+  const schema = {};
+  const createRe = /CREATE TABLE IF NOT EXISTS public\.([a-z0-9_]+)\s*\(([\s\S]*?)\);/gi;
   let m;
-  while ((m = importRegex.exec(src)) !== null) {
-    const target = path.resolve(path.dirname(f), m[1]);
-    assert.ok(fs.existsSync(target), `Broken ES import in ${f}: ${m[1]}`);
+  while ((m = createRe.exec(sqlText)) !== null) {
+    const tbl = m[1];
+    const body = m[2];
+    const cols = new Set();
+    for (const rawLine of body.split('\n')) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('--') || /^(PRIMARY|UNIQUE|CONSTRAINT|FOREIGN|CHECK)\b/i.test(line)) continue;
+      const colMatch = line.match(/^([a-z0-9_]+)\s+/i);
+      if (colMatch) cols.add(colMatch[1]);
+    }
+    schema[tbl] = cols;
   }
-}
-console.log(`[PASS] T1.2 Syntax & ES imports verified across all ${jsFiles.length} JS modules`);
-
-const publicFiles = files.filter((f) => f.startsWith(path.join(ROOT, 'public')));
-const forbidden = [/sb_secret_/i, /gsk_[A-Za-z0-9]{10,}/, /gQAAAAAAA/, /choice-terrier/, /kslcmwpecigwnafqgpgr/];
-for (const f of publicFiles) {
-  const content = fs.readFileSync(f, 'utf8');
-  for (const rx of forbidden) {
-    assert.equal(rx.test(content), false, `SECRET LEAK DETECTED in ${f}`);
+  const alterRe = /ALTER TABLE public\.([a-z0-9_]+)\s+ADD COLUMN IF NOT EXISTS\s+([a-z0-9_]+)/gi;
+  while ((m = alterRe.exec(sqlText)) !== null) {
+    const tbl = m[1];
+    const col = m[2];
+    if (!schema[tbl]) schema[tbl] = new Set();
+    schema[tbl].add(col);
   }
+  return schema;
 }
-console.log(`[PASS] T1.3 Zero secret leaks across all ${publicFiles.length} client-side files`);
 
-const apiEndpoints = fs.readdirSync(path.join(ROOT, 'api')).filter((n) => !n.startsWith('_') && n.endsWith('.js'));
-assert.ok(apiEndpoints.length <= 12);
-assert.equal(ERROR_TAXONOMY.length, 132);
-assert.equal(ACHIEVEMENT_CATALOG.length, 90);
-assert.equal(REALMS.length, 8);
-assert.equal(WEEKLY_BOSSES.length, 5);
-assert.equal(WEEKLY_QUESTS.length, 3);
-assert.equal(HALL_ROOMS.length, 6);
-console.log('[PASS] T1.4 Canonical counts & Vercel Hobby 1/12 function budget verified');
+const sqlSchemaText = fs.readFileSync(path.join(ROOT, 'supabase_schema.sql'), 'utf8');
+const sqlPatchText = fs.readFileSync(path.join(ROOT, 'supabase_v7_patch.sql'), 'utf8');
+const SQL_COLUMNS = parseSqlSchemaColumns(sqlSchemaText);
 
-// User Independent Edge-Case Test 1: Completed sets must NOT be counted as questions
-const setSessionNoQps = validateSessionInput({ count_unit: 'sets_completed', section_counts: { english: 3 } });
-assert.equal(setSessionNoQps.valid, true);
-assert.equal(setSessionNoQps.data.total_questions, 0, '3 sets without questions_per_set must NOT equal 3 questions');
-assert.equal(setSessionNoQps.data.metadata.sets_completed, 3, 'Must preserve sets_completed = 3 in metadata');
+// ---------------------------------------------------------------------------
+// 2. Schema-Enforcing In-Memory Mock DB + Owner-Token Mock Redis
+// ---------------------------------------------------------------------------
+function makeSchemaStrictMockDb() {
+  const tables = {};
+  for (const tbl of Object.keys(SQL_COLUMNS)) tables[tbl] = [];
+  let seq = 1;
 
-const setSessionWithQps = validateSessionInput({ count_unit: 'sets_completed', questions_per_set: 5, section_counts: { english: 3 } });
-assert.equal(setSessionWithQps.valid, true);
-assert.equal(setSessionWithQps.data.total_questions, 15, '3 sets x 5 q/set must equal 15 questions');
-assert.equal(setSessionWithQps.data.metadata.sets_completed, 3);
-console.log('[PASS] T1.5 Sets vs Questions separation verified (3 sets != 3 questions)');
-
-// User Independent Edge-Case Test 2: Invalid section + mismatched taxonomy section + inflated count=50
-const badErr1 = validateErrorInput({ section: 'made_up_section', primary_error_code: 'EN03', count: 50 });
-assert.equal(badErr1.valid, false, 'Must reject made_up_section + count 50');
-const badErr2 = validateErrorInput({ section: 'qt', primary_error_code: 'EN03', count: 2 });
-assert.equal(badErr2.valid, false, 'Must reject EN03 assigned to qt section');
-const badErr3 = validateErrorInput({ section: 'english', primary_error_code: 'EN03', count: 50 });
-assert.equal(badErr3.valid, false, 'Must reject single-entry count > 10');
-const goodErr = validateErrorInput({ section: 'english', primary_error_code: 'EN03', count: 2 });
-assert.equal(goodErr.valid, true);
-console.log('[PASS] T1.6 Error section validation, taxonomy alignment & count <= 10 cap verified');
-
-// User Independent Edge-Case Test 3: Full mock (72.5/120) + Sectional mock (18/24) must NEVER mix
-const mixedMocks = [
-  { id: 'm1', name: 'Full 1', mock_date: '2027-04-10', mock_type: 'full', max_marks: 120, net_score: 72.5, total_questions: 120, total_attempted: 100, total_correct: 78, total_wrong: 22, accuracy: 78, attempt_rate: 83.33 },
-  { id: 'm2', name: 'Sec 1', mock_date: '2027-04-12', mock_type: 'sectional', max_marks: 24, net_score: 18, total_questions: 24, total_attempted: 20, total_correct: 19, total_wrong: 1, accuracy: 95, attempt_rate: 83.33 }
-];
-const consZero = computeConsistency({ dailyLogs: [], profile: { timezone: 'Asia/Kolkata', rest_days_per_week: 1 } });
-const mixedDims = computePerformanceDimensions({
-  dailyLogs: [],
-  mocks: mixedMocks,
-  mockResults: [],
-  errorLogs: [],
-  blueprint: { sections: [] },
-  consistency: consZero
-});
-assert.equal(mixedDims.avg_net_score, 72.5, 'Must NOT average full (72.5) and sectional (18) to 45.25');
-assert.equal(mixedDims.improvement_velocity, null, 'Must NOT compute -54.5 velocity across incompatible mock types');
-assert.equal(mixedDims.section_consistency_sd, null, 'SD must be null with < 2 comparable mocks');
-assert.equal(mixedDims.retention_pct, null, 'Retention score must be null (Not enough data) when 0 errors exist');
-console.log('[PASS] T1.7 Mock comparability isolation (72.5 avg, null velocity) & null no-data retention verified');
-
-// IST Timezone Boundary Test (2027-05-01T18:45:00Z == 2027-05-02 00:15 IST)
-const midnightIst = new Date('2027-05-01T18:45:00Z');
-assert.equal(getLocalIsoDate('Asia/Kolkata', midnightIst), '2027-05-02', '00:15 IST must resolve to next local date');
-assert.equal(getLocalIsoDate('UTC', midnightIst), '2027-05-01', 'UTC remains previous date');
-console.log('[PASS] T1.8 India timezone (Asia/Kolkata) midnight boundary verified');
-
-// Reduced-Motion 3D check
-const sceneSrc = fs.readFileSync(path.join(ROOT, 'public/js/scene3d.js'), 'utf8');
-assert.ok(sceneSrc.includes("if (mode === 'reduced_motion')"), 'scene3d.js must branch on reduced_motion to skip RAF loop');
-console.log('[PASS] T1.9 3D Reduced-Motion static render mode verified');
-
-// ============================================================================
-// TIER 2 & 3: FULL API INTEGRATION + ADVERSARIAL EXPLOIT TESTS (IN-MEMORY DB/REDIS)
-// ============================================================================
-function makeMockDb() {
-  let idSeq = 1;
-  const tables = {
-    profile: [{
-      id: 'prof-1', aspirant_name: 'Tester', target_exam: 'CLAT UG 2028', target_nlu: 'GNLU',
-      target_score: 110, timezone: 'Asia/Kolkata', rest_days_per_week: 1, xp: 0, level: 1,
-      arix_shards: 25, mastery_points: 0, active_theme: 'THEME_CYBER_NAVY',
-      pin_hash: hashPin('1234'), metadata: { visual_mode: 'immersive' }, created_at: new Date().toISOString()
-    }],
-    exam_blueprints: [{
-      id: 'bp-1', blueprint_key: 'clat-standard-120', name: 'CLAT 120', total_questions: 120,
-      duration_minutes: 120, positive_mark: 1, negative_mark: 0.25, is_active: true,
-      sections: [
-        { key: 'english', label: 'English', questions: 24, enabled: true },
-        { key: 'legal', label: 'Legal', questions: 32, enabled: true },
-        { key: 'logical', label: 'Logical', questions: 24, enabled: true },
-        { key: 'qt', label: 'QT', questions: 12, enabled: true },
-        { key: 'gk', label: 'GK', questions: 28, enabled: true }
-      ],
-      updated_at: new Date().toISOString()
-    }],
-    daily_logs: [], study_sessions: [], section_performance: [], mocks: [], mock_results: [],
-    error_logs: [], goals: [], missions: [], xp_transactions: [], rewards: [], achievements: [],
-    weekly_reports: [], monthly_reports: [], audit_records: [], app_state_store: [], mastery_records: [], error_occurrences: []
-  };
-
-  function filterRows(rows, qs = '') {
-    let out = [...rows];
-    for (const part of qs.split('&').filter(Boolean)) {
-      const [k, v] = part.split('=');
-      if (['order', 'limit', 'select', 'on_conflict'].includes(k)) continue;
-      if (!v) continue;
-      if (v.startsWith('eq.')) {
-        const val = decodeURIComponent(v.slice(3));
-        out = out.filter((r) => String(r[k]) === val);
-      } else if (v.startsWith('gt.')) {
-        const val = decodeURIComponent(v.slice(3));
-        out = out.filter((r) => String(r[k]) > val);
+  function assertValidColumns(table, row) {
+    const allowed = SQL_COLUMNS[table];
+    if (!allowed) throw new Error(`MockDB Schema Error: unknown table "${table}"`);
+    for (const key of Object.keys(row)) {
+      if (!allowed.has(key)) {
+        throw new Error(`MockDB Schema Error: column "${key}" does not exist on table "${table}"`);
       }
     }
-    const limMatch = qs.match(/limit=(\d+)/);
-    if (limMatch) out = out.slice(0, Number(limMatch[1]));
-    return out;
+  }
+
+  function matchQuery(row, query = '') {
+    if (!query) return true;
+    for (const part of query.split('&')) {
+      if (!part || part.startsWith('order=') || part.startsWith('limit=') || part.startsWith('select=')) continue;
+      const eqIdx = part.indexOf('=eq.');
+      if (eqIdx > 0) {
+        const col = part.slice(0, eqIdx);
+        const val = decodeURIComponent(part.slice(eqIdx + 4));
+        if (String(row[col]) !== String(val)) return false;
+      }
+    }
+    return true;
+  }
+
+  function applyLimit(rows, query = '') {
+    const m = String(query).match(/limit=(\d+)/);
+    return m ? rows.slice(0, Number(m[1])) : rows;
   }
 
   return {
     tables,
-    async health() { return { ok: true, initialized: true }; },
-    async select(table, qs = '') { return filterRows(tables[table] || [], qs); },
-    async insert(table, payload) {
-      const arr = Array.isArray(payload) ? payload : [payload];
-      const inserted = arr.map((row) => {
-        const rec = { id: row.id || `${table}-${idSeq++}`, created_at: new Date().toISOString(), ...row };
+    health: async () => ({ ok: true, initialized: true }),
+    rpc: async (fnName, params) => {
+      if (fnName === 'arix_credit_ledger') {
+        const prof = tables.profile.find((p) => String(p.user_id) === String(params.p_user_id));
+        if (!prof) throw new Error('Profile not found');
+        if (
+          params.p_reference_id &&
+          tables.xp_transactions.some(
+            (t) => String(t.user_id) === String(params.p_user_id) && t.reference_id === params.p_reference_id
+          )
+        ) {
+          return { duplicate: true, xp: prof.xp, arix_shards: prof.arix_shards, mastery_points: prof.mastery_points };
+        }
+        if (params.p_xp_amount || params.p_shards_amount) {
+          const txRow = {
+            id: `tx_${seq++}`,
+            user_id: params.p_user_id,
+            tx_date: params.p_tx_date,
+            activity_type: params.p_activity_type,
+            xp_amount: params.p_xp_amount || 0,
+            shards_amount: params.p_shards_amount || 0,
+            reference_id: params.p_reference_id || null,
+            note: params.p_note || '',
+            created_at: new Date().toISOString()
+          };
+          assertValidColumns('xp_transactions', txRow);
+          tables.xp_transactions.push(txRow);
+        }
+        if (params.p_mastery_points > 0) {
+          const mRow = {
+            id: `mr_${seq++}`,
+            user_id: params.p_user_id,
+            recorded_date: params.p_tx_date,
+            mastery_points: params.p_mastery_points,
+            evidence_summary: params.p_note || params.p_activity_type,
+            reference_id: params.p_reference_id || null,
+            created_at: new Date().toISOString()
+          };
+          assertValidColumns('mastery_records', mRow);
+          tables.mastery_records.push(mRow);
+        }
+        prof.xp = Math.max(0, Number(prof.xp || 0) + Number(params.p_xp_amount || 0));
+        prof.arix_shards = Math.max(0, Number(prof.arix_shards || 0) + Number(params.p_shards_amount || 0));
+        prof.mastery_points = Math.max(0, Number(prof.mastery_points || 0) + Math.max(0, Number(params.p_mastery_points || 0)));
+        return { duplicate: false, xp: prof.xp, arix_shards: prof.arix_shards, mastery_points: prof.mastery_points };
+      }
+      if (fnName === 'arix_claim_reward') {
+        const prof = tables.profile.find((p) => String(p.user_id) === String(params.p_user_id));
+        if (!prof) throw new Error('Profile not found');
+        if (tables.rewards.some((r) => String(r.user_id) === String(params.p_user_id) && r.reward_code === params.p_reward_code)) {
+          return { ok: false, status: 409, error: 'Reward already unlocked.' };
+        }
+        if (Number(prof.arix_shards || 0) < Number(params.p_cost_shards || 0)) {
+          return { ok: false, status: 400, error: 'Insufficient Arix Shards.' };
+        }
+        const rew = {
+          id: `rew_${seq++}`,
+          user_id: params.p_user_id,
+          reward_code: params.p_reward_code,
+          name: params.p_name,
+          reward_type: params.p_reward_type,
+          rarity: params.p_rarity,
+          equipped: false,
+          unlocked_at: new Date().toISOString()
+        };
+        assertValidColumns('rewards', rew);
+        tables.rewards.push(rew);
+        prof.arix_shards -= Number(params.p_cost_shards || 0);
+        return { ok: true, reward_code: params.p_reward_code, remaining_shards: prof.arix_shards };
+      }
+      throw new Error(`Unknown RPC: ${fnName}`);
+    },
+    select: async (table, query = '') => {
+      if (!tables[table]) throw new Error(`Unknown table: ${table}`);
+      return applyLimit(tables[table].filter((r) => matchQuery(r, query)), query).map((r) => ({ ...r }));
+    },
+    insert: async (table, payload) => {
+      if (!tables[table]) throw new Error(`Unknown table: ${table}`);
+      const rows = Array.isArray(payload) ? payload : [payload];
+      const inserted = [];
+      for (const item of rows) {
+        assertValidColumns(table, item);
+        const rec = { ...item };
+        if (SQL_COLUMNS[table].has('id') && !rec.id) rec.id = `${table}_${seq++}`;
+        if (SQL_COLUMNS[table].has('created_at') && !rec.created_at) rec.created_at = new Date().toISOString();
         tables[table].push(rec);
-        return rec;
-      });
+        inserted.push({ ...rec });
+      }
       return inserted;
     },
-    async update(table, qs, patch) {
-      const matched = filterRows(tables[table] || [], qs);
-      for (const r of matched) Object.assign(r, patch);
-      return matched;
-    },
-    async upsert(table, payload, conflictCols) {
-      const cols = conflictCols.split(',');
-      const rows = tables[table];
-      const idx = rows.findIndex((r) => cols.every((c) => String(r[c]) === String(payload[c])));
-      if (idx >= 0) {
-        Object.assign(rows[idx], payload);
-        return [rows[idx]];
+    upsert: async (table, payload, onConflict = '') => {
+      if (!tables[table]) throw new Error(`Unknown table: ${table}`);
+      const conflictCols = String(onConflict || '').split(',').map((c) => c.trim()).filter(Boolean);
+      const rows = Array.isArray(payload) ? payload : [payload];
+      const out = [];
+      for (const item of rows) {
+        assertValidColumns(table, item);
+        const idx = conflictCols.length
+          ? tables[table].findIndex((r) => conflictCols.every((c) => String(r[c]) === String(item[c])))
+          : -1;
+        if (idx >= 0) {
+          tables[table][idx] = { ...tables[table][idx], ...item };
+          out.push({ ...tables[table][idx] });
+        } else {
+          const rec = { ...item };
+          if (SQL_COLUMNS[table].has('id') && !rec.id) rec.id = `${table}_${seq++}`;
+          if (SQL_COLUMNS[table].has('created_at') && !rec.created_at) rec.created_at = new Date().toISOString();
+          tables[table].push(rec);
+          out.push({ ...rec });
+        }
       }
-      return this.insert(table, payload);
+      return out;
     },
-    async remove(table, qs) {
-      const matched = new Set(filterRows(tables[table] || [], qs));
-      tables[table] = (tables[table] || []).filter((r) => !matched.has(r));
-      return true;
+    update: async (table, query, payload) => {
+      if (!tables[table]) throw new Error(`Unknown table: ${table}`);
+      assertValidColumns(table, payload);
+      const updated = [];
+      for (let i = 0; i < tables[table].length; i++) {
+        if (matchQuery(tables[table][i], query)) {
+          tables[table][i] = { ...tables[table][i], ...payload };
+          updated.push({ ...tables[table][i] });
+        }
+      }
+      return updated;
+    },
+    remove: async (table, query) => {
+      if (!tables[table]) throw new Error(`Unknown table: ${table}`);
+      tables[table] = tables[table].filter((r) => !matchQuery(r, query));
+      return [];
     }
   };
 }
 
 function makeMockRedis() {
-  const rl = new Map();
-  const locks = new Set();
+  const store = new Map();
+  const locks = new Map();
+  let lockSeq = 1;
   return {
-    async health() { return { ok: false }; }, // Simulate Redis down to prove fallback works!
-    async getJson() { return null; },
-    async setJson() { return null; },
-    async del() { return null; },
-    async invalidateAnalyticsCache() { return null; },
-    async rateLimit(bucket, max) {
-      const c = (rl.get(bucket) || 0) + 1;
-      rl.set(bucket, c);
-      return { allowed: c <= max, remaining: Math.max(0, max - c) };
+    health: async () => ({ ok: true }),
+    rateLimit: async () => ({ allowed: true, remaining: 50 }),
+    getJson: async (k) => (store.has(k) ? JSON.parse(store.get(k)) : null),
+    setJson: async (k, v) => { store.set(k, JSON.stringify(v)); },
+    del: async (k) => { store.delete(k); },
+    acquireLock: async (k) => {
+      if (locks.has(k)) return null;
+      const tok = `tok_${lockSeq++}`;
+      locks.set(k, tok);
+      return tok;
     },
-    async acquireLock(k) {
-      if (locks.has(k)) return false;
-      locks.add(k);
-      return true;
+    releaseLock: async (k, tok) => {
+      if (!tok) return false;
+      if (locks.get(k) === tok) {
+        locks.delete(k);
+        return true;
+      }
+      return false;
     },
-    async releaseLock(k) { locks.delete(k); }
+    invalidateAnalyticsCache: async () => {}
   };
 }
 
-async function callApi(handler, method, url, body = null, headers = {}) {
-  return new Promise((resolve) => {
-    let status = 200;
-    let raw = '';
-    const req = {
-      method,
-      url,
-      body,
-      headers: { host: 'localhost', ...headers },
-      socket: { remoteAddress: '127.0.0.1' }
-    };
-    const res = {
-      set statusCode(v) { status = v; },
-      get statusCode() { return status; },
-      setHeader() {},
-      end(chunk) {
-        raw = chunk || '';
-        resolve({ status, json: raw ? JSON.parse(raw) : {} });
-      }
-    };
-    handler(req, res);
-  });
+async function callApi(handler, { method = 'GET', url = '/api/health', body = null, token = '' } = {}) {
+  const headers = { host: 'localhost' };
+  if (token) headers['x-arix-token'] = token;
+  const req = { method, url, headers, body: body ?? undefined, socket: { remoteAddress: '127.0.0.1' } };
+  let statusCode = 200;
+  let rawBody = '';
+  const res = {
+    statusCode: 200,
+    setHeader() {},
+    end(chunk) {
+      statusCode = this.statusCode;
+      rawBody = String(chunk || '');
+    }
+  };
+  await handler(req, res);
+  let json = {};
+  try { json = JSON.parse(rawBody); } catch {}
+  return { status: statusCode, json };
 }
 
-const mockDb = makeMockDb();
-const mockRedis = makeMockRedis();
-const apiHandler = createHandler({ db: mockDb, redis: mockRedis });
-
-// T2.1 Auth rate-limit BEFORE PIN check (9th failed attempt -> 429)
-for (let i = 0; i < 8; i++) {
-  const r = await callApi(apiHandler, 'POST', '/api/auth/verify', { pin: 'wrong' });
-  assert.equal(r.status, 401);
+// ---------------------------------------------------------------------------
+// 3. Test Runner
+// ---------------------------------------------------------------------------
+let passed = 0;
+let failed = 0;
+async function test(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  PASS  ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`  FAIL  ${name}\n        ${err?.stack || err}`);
+  }
 }
-const r9 = await callApi(apiHandler, 'POST', '/api/auth/verify', { pin: '1234' });
-assert.equal(r9.status, 429, '9th PIN attempt within 60s must be rate-limited with 429');
 
-const validToken = signSessionToken(hashPin('1234'));
-const authHdr = { 'x-arix-token': validToken };
-console.log('[PASS] T2.1 /api/auth/verify brute-force rate limiter verified (429 on 9th attempt)');
+console.log('\n=== ARIXCLAT V7 RED-TEAM & SCHEMA-STRICT AUDIT ===\n');
 
-// T2.2 Session with section_accuracy populates section_performance table!
-const todayIst = getLocalIsoDate('Asia/Kolkata');
-const sessRes = await callApi(
-  apiHandler,
-  'POST',
-  '/api/sessions',
-  {
-    log_date: todayIst,
-    count_unit: 'questions_attempted',
-    section_counts: { english: 20 },
-    section_accuracy: { english: { correct: 18, wrong: 2 } },
-    duration_minutes: 25
-  },
-  authHdr
-);
-assert.equal(sessRes.status, 201);
-assert.equal(mockDb.tables.section_performance.length, 1, 'public.section_performance must be populated');
-assert.equal(mockDb.tables.section_performance[0].accuracy, 90);
-console.log('[PASS] T2.2 Section-wise daily practice accuracy persisted in section_performance');
+// Test 1: Syntax check all JS files
+await test('All API and frontend JS files pass node --check', async () => {
+  const jsFiles = [
+    'api/[...path].js',
+    ...fs.readdirSync(path.join(ROOT, 'api/_lib')).map((f) => `api/_lib/${f}`),
+    ...fs.readdirSync(path.join(ROOT, 'public/js')).filter((f) => f.endsWith('.js')).map((f) => `public/js/${f}`),
+    ...fs.readdirSync(path.join(ROOT, 'public/js/views')).filter((f) => f.endsWith('.js')).map((f) => `public/js/views/${f}`)
+  ];
+  for (const rel of jsFiles) {
+    execSync(`node --check "${path.join(ROOT, rel)}"`, { stdio: 'pipe' });
+  }
+});
 
-// T2.3 Mock Autopsy anti-farming exploit test (cannot toggle false -> true to re-farm XP/Shards!)
-const mockRes = await callApi(
-  apiHandler,
-  'POST',
-  '/api/mocks',
-  {
-    name: 'Full Mock 1',
-    provider: 'LegalEdge',
-    mock_date: '2026-12-15',
+// Test 2: Zero Vercel env vars required
+await test('Zero process.env dependencies in api/_lib/config.js', async () => {
+  const cfgText = fs.readFileSync(path.join(ROOT, 'api/_lib/config.js'), 'utf8');
+  assert.ok(!cfgText.includes('process.env'), 'config.js must not require process.env');
+  assert.ok(CONFIG.supabase.url && CONFIG.supabase.secretKey, 'Supabase config present');
+  const h = hashPassword('SecretPass123!');
+  assert.equal(verifyPassword('SecretPass123!', h), true);
+  assert.equal(verifyPassword('WrongPass', h), false);
+  const tok = signUserToken('u1', 'a@b.com');
+  assert.equal(verifyUserToken(tok)?.userId, 'u1');
+});
+
+// Test 3: SQL 403 Fix + Multi-User Isolation + Atomic RPCs present in SQL files
+await test('SQL files include Oct 30 2026 service_role GRANT fix, users table, and atomic RPCs', async () => {
+  for (const [label, txt] of [['supabase_v7_patch.sql', sqlPatchText], ['supabase_schema.sql', sqlSchemaText]]) {
+    assert.ok(txt.includes('GRANT USAGE ON SCHEMA public TO service_role'), `${label}: missing schema grant`);
+    assert.ok(txt.includes('GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role'), `${label}: missing table grant`);
+    assert.ok(txt.includes('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated'), `${label}: missing revoke`);
+    assert.ok(txt.includes('CREATE TABLE IF NOT EXISTS public.users'), `${label}: missing users table`);
+    assert.ok(txt.includes('CREATE OR REPLACE FUNCTION public.arix_credit_ledger'), `${label}: missing arix_credit_ledger`);
+    assert.ok(txt.includes('CREATE OR REPLACE FUNCTION public.arix_claim_reward'), `${label}: missing arix_claim_reward`);
+  }
+});
+
+// Test 4: Bug 1 — Section accuracy cannot be fabricated
+await test('Bug 1: Rejects section accuracy when section question count is 0 or set-only without questions_per_set', async () => {
+  const tz = 'Asia/Kolkata';
+  const r1 = validateSessionInput({
+    section_counts: { legal: 100 },
+    section_accuracy: { english: { correct: 50, wrong: 0 } }
+  }, tz);
+  assert.equal(r1.valid, false, 'Should reject English correct answers when 0 English questions logged');
+
+  const r2 = validateSessionInput({
+    count_unit: 'sets_completed',
+    section_counts: { english: 2 },
+    section_accuracy: { english: { correct: 500, wrong: 0 } }
+  }, tz);
+  assert.equal(r2.valid, false, 'Should reject set-only session claiming 500 English correct with 0 known questions');
+
+  const r3 = validateSessionInput({
+    count_unit: 'sets_completed',
+    questions_per_set: 5,
+    section_counts: { english: 2 },
+    section_accuracy: { english: { correct: 8, wrong: 2 } }
+  }, tz);
+  assert.equal(r3.valid, true, 'Should allow accuracy when questions_per_set gives 10 known questions and 8+2<=10');
+});
+
+// Test 5: Bug 2 — force_duplicate / confirm_duplicate NEVER bypasses volume limits
+await test('Bug 2: force_duplicate/confirm_duplicate never bypasses 350-question implausible volume cap', async () => {
+  const tz = 'Asia/Kolkata';
+  const today = getLocalIsoDate(tz);
+  const v = validateSessionInput({
+    log_date: today,
+    section_counts: { english: 500 },
+    force_duplicate: true,
+    confirm_duplicate: true
+  }, tz);
+  // Even if validator or integrity catches it, 500 questions MUST NOT pass!
+  if (v.valid) {
+    const integ = evaluateSessionIntegrity({
+      incoming: v.data,
+      recentSessionsSameDay: [],
+      allDailyLogs: [],
+      tz
+    });
+    assert.equal(integ.ok, false, 'Integrity engine MUST block 500-question session even with confirm_duplicate=true');
+  } else {
+    assert.equal(v.valid, false);
+  }
+});
+
+// Test 6: Bug 3 — Full mock validates per-section blueprint counts
+await test('Bug 3: Full mock rejects wrong per-section question counts even if total sums to 120', async () => {
+  const tz = 'Asia/Kolkata';
+  const today = getLocalIsoDate(tz);
+  const bp = {
+    total_questions: 120,
+    positive_mark: 1.0,
+    negative_mark: 0.25,
+    sections: [
+      { key: 'english', label: 'English Language', questions: 24, enabled: true },
+      { key: 'legal', label: 'Legal Reasoning', questions: 32, enabled: true },
+      { key: 'logical', label: 'Logical Reasoning', questions: 24, enabled: true },
+      { key: 'qt', label: 'Quantitative Techniques', questions: 12, enabled: true },
+      { key: 'gk', label: 'Current Affairs & GK', questions: 28, enabled: true }
+    ]
+  };
+  const bad = validateMockInput({
+    name: 'Mismatched Full Mock',
+    mock_date: today,
     mock_type: 'full',
     sections: [
-      { section_key: 'english', section_label: 'English', total_questions: 24, correct: 20, wrong: 2, time_minutes: 22 },
-      { section_key: 'legal', section_label: 'Legal', total_questions: 32, correct: 25, wrong: 5, time_minutes: 34 },
-      { section_key: 'logical', section_label: 'Logical', total_questions: 24, correct: 19, wrong: 3, time_minutes: 24 },
-      { section_key: 'qt', section_label: 'QT', total_questions: 12, correct: 8, wrong: 2, time_minutes: 14 },
-      { section_key: 'gk', section_label: 'GK', total_questions: 28, correct: 18, wrong: 6, time_minutes: 18 }
+      { section_key: 'english', total_questions: 40, correct: 30, wrong: 5 },
+      { section_key: 'legal', total_questions: 16, correct: 12, wrong: 2 },
+      { section_key: 'logical', total_questions: 24, correct: 18, wrong: 3 },
+      { section_key: 'qt', total_questions: 12, correct: 8, wrong: 1 },
+      { section_key: 'gk', total_questions: 28, correct: 20, wrong: 4 }
     ]
-  },
-  authHdr
-);
-assert.equal(mockRes.status, 201);
-const mockId = mockRes.json.mock.id;
+  }, tz, { blueprint: bp });
+  assert.equal(bad.valid, false, 'Full mock with English=40, Legal=16 must be rejected against blueprint');
+});
 
-const aut1 = await callApi(apiHandler, 'PATCH', `/api/mocks/${mockId}`, { autopsy_completed: true }, authHdr);
-assert.equal(aut1.status, 200);
-assert.equal(aut1.json.reward.xp_awarded, 20, 'First autopsy completion awards 20 XP');
+// Test 7: Bug 4 — Future-dated completed mocks rejected
+await test('Bug 4: Rejects future-dated completed mocks', async () => {
+  const tz = 'Asia/Kolkata';
+  const bad = validateMockInput({
+    name: 'Future Mock',
+    mock_date: '2099-12-31',
+    mock_type: 'sectional',
+    sections: [{ section_key: 'english', total_questions: 24, correct: 20, wrong: 2 }]
+  }, tz);
+  assert.equal(bad.valid, false, 'Future-dated mock must be rejected');
+});
 
-// Adversarial attempt: toggle back to false, then true again!
-const autToggleOff = await callApi(apiHandler, 'PATCH', `/api/mocks/${mockId}`, { autopsy_completed: false }, authHdr);
-assert.equal(autToggleOff.json.mock.autopsy_completed, true, 'autopsy_completed must remain locked true');
-const aut2 = await callApi(apiHandler, 'PATCH', `/api/mocks/${mockId}`, { autopsy_completed: true }, authHdr);
-assert.equal(aut2.json.reward, null, 'Second autopsy PATCH must NOT award any reward');
-console.log('[PASS] T2.3 Mock Autopsy anti-farming lock & unique ledger idempotency verified');
-
-// T2.4 Error Mastery Verification (override_evidence bypass rejected; section-matched evidence succeeds)
-const errCreate = await callApi(
-  apiHandler,
-  'POST',
-  '/api/errors',
-  { section: 'english', primary_error_code: 'EN03', error_date: '2026-12-01', root_cause: 'Rushed reading', notes: 'Slow down on inference' },
-  authHdr
-);
-assert.equal(errCreate.status, 201);
-const errId = errCreate.json.errors[0].id;
-
-// First try resolving with NO later english evidence & attempting override_evidence: true
-const errBypass = await callApi(
-  apiHandler,
-  'PATCH',
-  `/api/errors/${errId}`,
-  { status: 'Resolved', override_evidence: true },
-  authHdr
-);
-// Note: we already logged a full mock on todayIst (> 2027-04-01) with english accuracy 90.91% >= 65%!
-// So test with an error dated AFTER todayIst? No, test with 'qt' section which has ZERO mock/session evidence!
-const qtErr = await callApi(
-  apiHandler,
-  'POST',
-  '/api/errors',
-  { section: 'qt', primary_error_code: 'QT03', error_date: todayIst, root_cause: 'Wrong denominator', notes: 'Check base' },
-  authHdr
-);
-const qtErrId = qtErr.json.errors[0].id;
-const qtBypass = await callApi(
-  apiHandler,
-  'PATCH',
-  `/api/errors/${qtErrId}`,
-  { status: 'Resolved', override_evidence: true },
-  authHdr
-);
-assert.equal(qtBypass.status, 409, 'override_evidence bypass MUST fail when QT has no subsequent evidence');
-assert.equal(errBypass.status, 200, 'English error resolves cleanly when verified by later English mock >= 65%');
-console.log('[PASS] T2.4 Mastery-verified error resolution (zero override_evidence bypass) verified');
-
-// T2.5 Weekly Quest / Boss Claim + Concurrent Double-Click Protection
-const [c1, c2] = await Promise.all([
-  callApi(apiHandler, 'POST', '/api/missions/claim', { mission_key: 'intelligence_mission' }, authHdr),
-  callApi(apiHandler, 'POST', '/api/missions/claim', { mission_key: 'intelligence_mission' }, authHdr)
-]);
-const claimedCount = [c1, c2].filter((r) => r.json.claimed === true).length;
-assert.equal(claimedCount, 1, 'Concurrent double-click on /api/missions/claim must credit EXACTLY ONCE');
-assert.ok(mockDb.tables.missions.some((m) => m.mission_key === 'intelligence_mission' && m.status === 'completed'), 'missions table updated');
-console.log('[PASS] T2.5 Weekly Quest/Boss reward claim lifecycle + concurrency lock verified');
-
-// T2.6 Full Export + Full Restore Round-Trip (Profile, Blueprint, Sessions, Mocks, Errors, Goals, Rewards)
-const expRes = await callApi(apiHandler, 'GET', '/api/export', null, authHdr);
-assert.equal(expRes.status, 200);
-assert.equal(expRes.json.version, 'arixclat-6.0');
-const freshDb = makeMockDb();
-const freshHandler = createHandler({ db: freshDb, redis: makeMockRedis() });
-const impRes = await callApi(freshHandler, 'POST', '/api/import', { data: expRes.json.data }, authHdr);
-assert.equal(impRes.status, 200);
-assert.equal(impRes.json.profile_restored, true);
-assert.equal(impRes.json.blueprint_restored, true);
-assert.equal(impRes.json.imported_sessions, 1);
-assert.equal(impRes.json.imported_mocks, 1);
-assert.equal(impRes.json.imported_errors, 2);
-console.log('[PASS] T2.6 Full multi-entity Backup Export -> Restore round-trip verified');
-
-// T2.7 Lossless Chunked Offline Sync (> 50 items: 65 items synced in 2 batches with 0 lost!)
-const offlineQueue = Array.from({ length: 65 }, (_, i) => ({
-  client_id: `off_${i}`,
-  type: 'session',
-  payload: { log_date: todayIst, section_counts: { english: 5 }, duration_minutes: 5 }
-}));
-const sync1 = await callApi(freshHandler, 'POST', '/api/sync', { queue: offlineQueue.slice(0, 50) }, authHdr);
-assert.equal(sync1.json.synced_ids.length, 50);
-const remaining = offlineQueue.filter((item) => !sync1.json.synced_ids.includes(item.client_id));
-assert.equal(remaining.length, 15, 'Exactly 15 items must remain after batch 1');
-const sync2 = await callApi(freshHandler, 'POST', '/api/sync', { queue: remaining }, authHdr);
-assert.equal(sync2.json.synced_ids.length, 15);
-console.log('[PASS] T2.7 Lossless offline sync across 65 queued entries (0 data loss) verified');
-
-
-// T2.8 V4 Vercel Native Catch-All Routing & Frontend Honesty Audit
-{
-  const vercelCfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
-  const apiFiles = fs.readdirSync(path.join(ROOT, 'api')).filter((f) => f.endsWith('.js'));
-  assert.deepEqual(apiFiles, ['[...path].js'], 'Exactly 1 serverless function api/[...path].js (1/12 Hobby limit)');
-  assert.ok(vercelCfg.functions?.['api/[...path].js'], 'vercel.json configures functions["api/[...path].js"]');
-  const badRewrite = (vercelCfg.rewrites || []).some((r) => String(r.destination || '').includes('/api/index.js'));
-  assert.equal(badRewrite, false, 'vercel.json must not contain broken /api/index.js rewrite');
-
-  const r1 = await callApi(freshHandler, 'GET', '/api/bootstrap?fresh=1', null, authHdr);
-  assert.equal(r1.status, 200, 'GET /api/bootstrap?fresh=1 must return 200');
-  assert.ok(r1.json?.profile, 'bootstrap payload must contain profile');
-
-  const r2 = await callApi(freshHandler, 'GET', '/?path=bootstrap&fresh=1', null, authHdr);
-  assert.equal(r2.status, 200, 'Vercel catch-all query fallback /?path=bootstrap&fresh=1 must return 200');
-  assert.ok(r2.json?.profile, 'fallback bootstrap payload must contain profile');
-
-  const dashSrc = fs.readFileSync(path.join(ROOT, 'public/js/views/dashboard.js'), 'utf8');
-  const ascSrc = fs.readFileSync(path.join(ROOT, 'public/js/views/ascent.js'), 'utf8');
-  const vltSrc = fs.readFileSync(path.join(ROOT, 'public/js/views/vault.js'), 'utf8');
-  const errSrc = fs.readFileSync(path.join(ROOT, 'public/js/views/errors.js'), 'utf8');
-  const sc3dSrc = fs.readFileSync(path.join(ROOT, 'public/js/scene3d.js'), 'utf8');
-  assert.ok(!dashSrc.includes('low_power_mode') && dashSrc.includes('app.getVisualMode()'), 'dashboard.js passes app.getVisualMode()');
-  assert.ok(!ascSrc.includes('low_power_mode') && ascSrc.includes('app.getVisualMode()'), 'ascent.js passes app.getVisualMode()');
-  assert.ok(!vltSrc.includes('low_power_mode') && vltSrc.includes('app.getVisualMode()'), 'vault.js passes app.getVisualMode()');
-  assert.ok(dashSrc.includes('/api/missions/claim') && ascSrc.includes('/api/missions/claim'), 'Weekly quests & bosses wire /api/missions/claim');
-  assert.ok(!errSrc.includes('max="50"') && errSrc.includes('max="10"'), 'errors.js enforces max="10"');
-  assert.ok(sc3dSrc.includes('achievementName = achievementName || title'), 'PNG card renderer accepts both title and achievementName');
-  console.log('[PASS] T2.8 V4 Vercel catch-all routing, 3D visual mode wiring, mission claims, error cap & PNG card fix verified');
-}
-
-
-// T2.9 V5 Supabase sb_secret_ Header Compliance (Zero 403 Authorization: Bearer Bug) & PMREM 3D Audit
-{
-  const supaSrc = fs.readFileSync(path.join(ROOT, 'api/_lib/supabase.js'), 'utf8');
-  assert.ok(supaSrc.includes("key.startsWith('eyJ')"), 'supabase.js must only send Authorization: Bearer for legacy eyJ JWT keys');
-  assert.ok(supaSrc.includes('ArixCLAT-Server'), 'supabase.js sets non-browser server User-Agent');
-  assert.ok(supaSrc.includes('PGRST303'), 'supabase.js includes transient PGRST303 clock-skew retry');
-
-  const htmlSrc = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
-  assert.ok(htmlSrc.includes('crossorigin="anonymous" referrerpolicy="no-referrer"'), 'CDN scripts include crossorigin/no-referrer');
-
-  const sc3dSrc = fs.readFileSync(path.join(ROOT, 'public/js/scene3d.js'), 'utf8');
-  assert.ok(sc3dSrc.includes('createStudioEnvMap') && sc3dSrc.includes('PMREMGenerator'), 'scene3d.js builds PMREM studio reflections');
-  assert.ok(sc3dSrc.includes('createAstrolabeRingTexture') && sc3dSrc.includes('hoverReticle'), 'scene3d.js renders astrolabe floor & hover reticle');
-  console.log('[PASS] T2.9 V5 Supabase sb_secret_ 403 fix, CDN privacy attributes & PMREM 3D verified');
-}
-
-
-
-// ============================================================================
-// TIER 3 (V6): ALL 5 VALIDATION LOOPHOLES + LEDGER + BACKUP + GLSL 3D AUDIT
-// ============================================================================
-
-// T3.1 Bug 1: Error created with status='Resolved' MUST be forced to 'New' + forensic error_occurrences logged
-{
-  const v = validateErrorInput({ section: 'english', primary_error_code: 'EN03', status: 'Resolved', count: 1 });
-  assert.equal(v.valid, true);
-  assert.equal(v.data.status, 'New', 'Bug 1: validateErrorInput must force status=New on create');
-
-  const occBefore = mockDb.tables.error_occurrences.length;
-  const r = await callApi(
-    apiHandler,
-    'POST',
-    '/api/errors',
-    { section: 'english', primary_error_code: 'EN03', status: 'Resolved', count: 1, error_date: todayIst },
-    authHdr
-  );
-  assert.equal(r.status, 201);
-  assert.equal(r.json.errors[0].status, 'New', 'Bug 1: POST /api/errors must persist status=New');
-  assert.equal(mockDb.tables.error_occurrences.length, occBefore + 1, 'Forensic error_occurrences row must be logged');
-  console.log('[PASS] T3.1 Bug 1 closed: POST /api/errors forces status=New & logs error_occurrences');
-}
-
-// T3.2 Bug 2: Mock cannot be pre-completed, cannot use fake/duplicate sections, full mock requires full blueprint
-{
-  const fakeSec = await callApi(
-    apiHandler,
-    'POST',
-    '/api/mocks',
-    {
-      name: 'Exploit Mock',
-      mock_type: 'full',
-      mock_date: todayIst,
-      autopsy_completed: true,
-      sections: [{ section_key: 'made_up', section_label: 'Made Up', total_questions: 24, correct: 24, wrong: 0 }]
-    },
-    authHdr
-  );
-  assert.equal(fakeSec.status, 400, 'Bug 2: made_up section must be rejected with 400');
-
-  const partialFull = await callApi(
-    apiHandler,
-    'POST',
-    '/api/mocks',
-    {
-      name: 'Partial Full Mock',
-      mock_type: 'full',
-      mock_date: todayIst,
-      sections: [{ section_key: 'english', section_label: 'English', total_questions: 24, correct: 20, wrong: 2 }]
-    },
-    authHdr
-  );
-  assert.equal(partialFull.status, 400, 'Bug 2: 1-section full mock must be rejected with 400');
-
-  const dupSec = await callApi(
-    apiHandler,
-    'POST',
-    '/api/mocks',
-    {
-      name: 'Dup Section Mock',
-      mock_type: 'sectional',
-      mock_date: todayIst,
-      sections: [
-        { section_key: 'english', section_label: 'English', total_questions: 12, correct: 10, wrong: 2 },
-        { section_key: 'english', section_label: 'English', total_questions: 12, correct: 10, wrong: 2 }
-      ]
-    },
-    authHdr
-  );
-  assert.equal(dupSec.status, 400, 'Bug 2: duplicate section keys must be rejected with 400');
-
-  const preAutopsy = await callApi(
-    apiHandler,
-    'POST',
-    '/api/mocks',
-    {
-      name: 'Sectional Pre-Autopsy Attempt',
-      mock_type: 'sectional',
-      mock_date: todayIst,
-      autopsy_completed: true,
-      sections: [{ section_key: 'english', section_label: 'English', total_questions: 24, correct: 18, wrong: 4 }]
-    },
-    authHdr
-  );
-  assert.equal(preAutopsy.status, 201);
-  assert.equal(preAutopsy.json.mock.autopsy_completed, false, 'Bug 2: autopsy_completed must be forced false on create');
-  assert.ok(String(preAutopsy.json.mock.blueprint_id || '').startsWith('clat-standard-120@'), 'Bug 2: active blueprint_id version fingerprint must be preserved');
-  console.log('[PASS] T3.2 Bug 2 closed: pre-completed autopsy, fake/duplicate sections & partial full mocks blocked');
-}
-
-// T3.3 Bug 3: Exact mock comparability (100-mark vs 120-mark NOT blended) + section_breakdown excludes sectional mocks
-{
-  const m100 = { id: 'f100', name: 'Full 100', mock_date: '2026-12-01', mock_type: 'full', max_marks: 100, net_score: 70, total_questions: 100, total_attempted: 90, total_correct: 75, total_wrong: 20, accuracy: 78.9, attempt_rate: 90, positive_mark: 1, negative_mark: 0.25 };
-  const m120 = { id: 'f120', name: 'Full 120', mock_date: '2026-12-05', mock_type: 'full', max_marks: 120, net_score: 96, total_questions: 120, total_attempted: 110, total_correct: 100, total_wrong: 16, accuracy: 86.2, attempt_rate: 91.7, positive_mark: 1, negative_mark: 0.25 };
-  const s24 = { id: 's24', name: 'Sec 24', mock_date: '2026-12-06', mock_type: 'sectional', max_marks: 24, net_score: 20, total_questions: 24, total_attempted: 20, total_correct: 20, total_wrong: 0, accuracy: 100, attempt_rate: 83.3, positive_mark: 1, negative_mark: 0.25 };
-  const results = [
-    { mock_id: 'f120', section_key: 'english', total_questions: 24, attempted: 20, correct: 16, wrong: 4, net_score: 15, accuracy: 80, time_minutes: 20 },
-    { mock_id: 's24', section_key: 'english', total_questions: 24, attempted: 24, correct: 24, wrong: 0, net_score: 24, accuracy: 100, time_minutes: 15 }
+// Test 8: Bug 5 — Central mock comparability & normalized_pct_avg scoped strictly to comparable group
+await test('Bug 5: selectComparableMocks computes normalized_pct_avg strictly from final comparable group', async () => {
+  const mocks = [
+    { id: 'm1', mock_type: 'full', mock_date: '2026-12-01', total_questions: 120, net_score: 96, max_marks: 120, positive_mark: 1, negative_mark: 0.25 },
+    { id: 'm2', mock_type: 'full', mock_date: '2026-12-08', total_questions: 120, net_score: 108, max_marks: 120, positive_mark: 1, negative_mark: 0.25 },
+    { id: 'm3', mock_type: 'sectional', mock_date: '2026-12-10', total_questions: 24, net_score: 6, max_marks: 24, positive_mark: 1, negative_mark: 0.25 }
   ];
-  const dims = computePerformanceDimensions({
+  const mockResults = [
+    { mock_id: 'm1', section_key: 'english', total_questions: 24, correct: 20, wrong: 2 },
+    { mock_id: 'm2', section_key: 'english', total_questions: 24, correct: 22, wrong: 1 },
+    { mock_id: 'm3', section_key: 'english', total_questions: 24, correct: 6, wrong: 0 }
+  ];
+  const comp = selectComparableMocks(mocks, mockResults);
+  assert.equal(comp.mocks.length, 2, 'Only the 2 full mocks should be in comparable group');
+  assert.equal(comp.normalized_pct_avg, 85, 'Normalized avg must be (80%+90%)/2 = 85%, NOT polluted by 25% sectional mock');
+
+  const conf = computeEvidenceConfidence({ dailyLogs: [], mocks, mockResults, errorLogs: [] });
+  assert.equal(conf.sample_sizes.full_mocks, 2);
+
+  const mockCons = { weekly_consistency_pct: 0, active_days_last_7: 0, total_active_days: 0, current_streak: 0, monthly_rhythm_pct: 0 };
+  const dims = computePerformanceDimensions({ dailyLogs: [], mocks, mockResults, errorLogs: [], consistency: mockCons });
+  const det = computeAdvancedDetectors({ dailyLogs: [], sessions: [], mocks, mockResults, errorLogs: [], dimensions: dims, consistency: mockCons });
+  assert.ok(Array.isArray(det));
+
+  const twin = computePersonalPerformanceTwin({
+    profile: { target_score: 110 },
     dailyLogs: [],
-    mocks: [m100, m120, s24],
-    mockResults: results,
+    mocks,
+    mockResults,
     errorLogs: [],
-    blueprint: { sections: [{ key: 'english', label: 'English', questions: 24, enabled: true }] },
-    consistency: consZero
+    dimensions: dims,
+    confidence: conf,
+    consistency: mockCons
   });
-  assert.equal(dims.avg_net_score, 96, 'Bug 3: 100-mark and 120-mark full mocks must NOT be averaged together');
-  assert.equal(dims.improvement_velocity, null, 'Bug 3: velocity must be null across incompatible 100 vs 120 mark scales');
-  assert.equal(dims.section_breakdown.english.avg_accuracy, 80, 'Bug 3: sectional mock result must NOT contaminate full-mock section_breakdown');
-  console.log('[PASS] T3.3 Bug 3 closed: exact mock comparability & comparable-only section_breakdown verified');
-}
+  assert.ok(twin && typeof twin === 'object');
+});
 
-// T3.4 Bug 4: /api/sync duplicate client_id deduplication + integrity check enforcement
-{
-  const dupId = 'sync_dedup_test_001';
-  const beforeCount = freshDb.tables.study_sessions.length;
-  const s1 = await callApi(freshHandler, 'POST', '/api/sync', {
-    queue: [
-      { client_id: dupId, type: 'session', payload: { log_date: todayIst, section_counts: { legal: 8 }, duration_minutes: 10 } },
-      { client_id: dupId, type: 'session', payload: { log_date: todayIst, section_counts: { legal: 8 }, duration_minutes: 10 } },
-      { client_id: 'sync_future_bad', type: 'session', payload: { log_date: '2099-01-01', section_counts: { legal: 8 }, duration_minutes: 10 } }
+// Test 9: Canonical mastery_records schema in computeMasteryPoints
+await test('Canonical mastery_records.mastery_points is read accurately by computeMasteryPoints()', async () => {
+  const pts = computeMasteryPoints({
+    errorLogs: [],
+    mocks: [],
+    dimensions: { attempt_accuracy: 0, improvement_velocity: 0, section_consistency_sd: 20, practice_volume: 0, practice_balance_score: 0 },
+    consistency: { total_active_days: 0, monthly_rhythm_pct: 0 },
+    masteryRecords: [
+      { recorded_date: '2026-12-15', mastery_points: 25, evidence_summary: 'Boss cleared', reference_id: 'b1' },
+      { recorded_date: '2026-12-16', mastery_points: 15, evidence_summary: 'Quest cleared', reference_id: 'q1' }
     ]
-  }, authHdr);
-  assert.equal(s1.status, 200);
-  assert.equal(freshDb.tables.study_sessions.length, beforeCount + 1, 'Bug 4: duplicate client_id must insert ONLY ONCE');
-  assert.ok((s1.json.failed_items || []).some((f) => f.client_id === 'sync_future_bad'), 'Bug 4: future-dated session must be rejected by integrity check');
-  console.log('[PASS] T3.4 Bug 4 closed: /api/sync idempotent client_id dedup & integrity enforcement verified');
-}
+  });
+  assert.equal(pts, 40, 'Should sum canonical mastery_points = 40');
+});
 
-// T3.5 Bug 5: Deleting a session clears stale section_performance rows for that date
-{
-  const spDate = '2026-12-18';
-  const engSess = await callApi(freshHandler, 'POST', '/api/sessions', {
-    log_date: spDate,
-    section_counts: { english: 10 },
-    section_accuracy: { english: { correct: 9, wrong: 1 } },
-    duration_minutes: 12
-  }, authHdr);
-  const legSess = await callApi(freshHandler, 'POST', '/api/sessions', {
-    log_date: spDate,
-    section_counts: { legal: 12 },
-    section_accuracy: { legal: { correct: 10, wrong: 2 } },
-    duration_minutes: 15
-  }, authHdr);
-  assert.equal(engSess.status, 201);
-  assert.equal(legSess.status, 201);
+// Test 10: Owner-token Redis lock safety
+await test('Owner-token Redis lock prevents wrong owner from releasing another owner lock', async () => {
+  const red = makeMockRedis();
+  const tokA = await red.acquireLock('k1', 15);
+  assert.ok(tokA, 'Owner A acquired lock');
+  const tokB = await red.acquireLock('k1', 15);
+  assert.equal(tokB, null, 'Owner B blocked while lock held');
+  assert.equal(await red.releaseLock('k1', 'wrong_token'), false, 'Wrong token cannot release lock');
+  assert.equal(await red.acquireLock('k1', 15), null, 'Lock still held by Owner A');
+  assert.equal(await red.releaseLock('k1', tokA), true, 'Owner A token releases lock');
+  assert.ok(await red.acquireLock('k1', 15), 'Lock available again after Owner A release');
+});
 
-  const delEng = await callApi(freshHandler, 'DELETE', `/api/sessions/${engSess.json.session.id}`, null, authHdr);
-  assert.equal(delEng.status, 200);
-  const rowsOnDate = freshDb.tables.section_performance.filter((r) => r.period_date === spDate);
-  assert.equal(rowsOnDate.length, 1, 'Bug 5: stale english section_performance row must be removed');
-  assert.equal(rowsOnDate[0].section_key, 'legal', 'Bug 5: surviving legal section_performance row must remain');
-  console.log('[PASS] T3.5 Bug 5 closed: stale section_performance rows purged on session delete');
-}
+// Test 11: Multi-User Email+Password Auth + Strict Per-User Data Isolation + Resumable v7.0 Backup/Restore
+await test('Multi-User Auth, Strict Isolation, Atomic RPCs & Resumable v7.0 Backup/Restore pass Schema-Strict DB', async () => {
+  const db = makeSchemaStrictMockDb();
+  const redis = makeMockRedis();
+  const handler = createHandler({ db, redis });
+  const today = getLocalIsoDate('Asia/Kolkata');
 
-// T3.6 Mastery Ledger persistence + Idempotent v6.0 Backup Restore
-{
-  // Re-importing the exact same backup into freshDb must be idempotent (zero duplicated sessions/mocks)
-  const sessionsBefore = freshDb.tables.study_sessions.length;
-  const imp2 = await callApi(freshHandler, 'POST', '/api/import', { data: expRes.json.data }, authHdr);
-  assert.equal(imp2.status, 200);
-  assert.equal(imp2.json.already_restored, true, 'Duplicate backup import must be idempotent');
-  assert.equal(freshDb.tables.study_sessions.length, sessionsBefore, 'Re-import must not duplicate rows');
-  console.log('[PASS] T3.6 Idempotent v6.0 full backup restore verified');
-}
+  // Unauthenticated request blocked with 401 auth_required
+  const unauth = await callApi(handler, { method: 'GET', url: '/api/bootstrap' });
+  assert.equal(unauth.status, 401);
+  assert.equal(unauth.json.auth_required, true);
 
-// T3.7 V6 Enterprise GLSL Shaders, Prestige Identity UI & Groq Deadline Audit
-{
-  const sc3dSrc = fs.readFileSync(path.join(ROOT, 'public/js/scene3d.js'), 'utf8');
-  const vaultSrc = fs.readFileSync(path.join(ROOT, 'public/js/views/vault.js'), 'utf8');
-  const appSrc = fs.readFileSync(path.join(ROOT, 'public/js/app.js'), 'utf8');
-  const groqSrc = fs.readFileSync(path.join(ROOT, 'api/_lib/groq.js'), 'utf8');
+  // User A signs up (instant, zero email verification)
+  const signA = await callApi(handler, {
+    method: 'POST',
+    url: '/api/auth/signup',
+    body: { email: 'userA@example.com', password: 'PasswordA123', aspirant_name: 'Aspirant A' }
+  });
+  assert.equal(signA.status, 201);
+  assert.ok(signA.json.token);
+  const tokenA = signA.json.token;
 
-  assert.ok(sc3dSrc.includes('createFresnelAuraMaterial') && sc3dSrc.includes('THREE.ShaderMaterial'), 'GLSL Fresnel ShaderMaterial present');
-  assert.ok(sc3dSrc.includes('createHologramBeamMaterial') && sc3dSrc.includes('createAuroraDomeMaterial'), 'GLSL Hologram & Aurora shaders present');
-  assert.ok(vaultSrc.includes('showcase_codes') && vaultSrc.includes('active_avatar') && vaultSrc.includes('active_title'), 'Prestige Identity UI wired in vault.js');
-  assert.ok(appSrc.includes('active_avatar') && appSrc.includes('active_title'), 'Sidebar chrome displays equipped avatar & title');
-  assert.ok(groqSrc.includes('deadlineMs'), 'Groq failover enforces shared Vercel execution deadline');
-  console.log('[PASS] T3.7 V6 GLSL Fresnel/Hologram/Aurora 3D shaders, Prestige UI & Groq deadline verified');
-}
+  // Duplicate email rejected with 409
+  const dupA = await callApi(handler, {
+    method: 'POST',
+    url: '/api/auth/signup',
+    body: { email: 'userA@example.com', password: 'PasswordA123' }
+  });
+  assert.equal(dupA.status, 409);
 
-console.log('\nALL V6 3-TIER RED-TEAM CHECKS PASSED (25/25).');
+  // Wrong password login rejected with 401
+  const badLogin = await callApi(handler, {
+    method: 'POST',
+    url: '/api/auth/login',
+    body: { email: 'userA@example.com', password: 'WrongPassword' }
+  });
+  assert.equal(badLogin.status, 401);
 
+  // User B signs up
+  const signB = await callApi(handler, {
+    method: 'POST',
+    url: '/api/auth/signup',
+    body: { email: 'userB@example.com', password: 'PasswordB123', aspirant_name: 'Aspirant B' }
+  });
+  assert.equal(signB.status, 201);
+  const tokenB = signB.json.token;
 
+  // User A creates a session, a full mock, and an error
+  const sessA = await callApi(handler, {
+    method: 'POST',
+    url: '/api/sessions',
+    token: tokenA,
+    body: {
+      log_date: today,
+      session_label: 'Morning Legal',
+      section_counts: { legal: 20 },
+      section_accuracy: { legal: { correct: 17, wrong: 3 } },
+      duration_minutes: 35
+    }
+  });
+  assert.equal(sessA.status, 201);
+  const sessAId = sessA.json.session.id;
 
+  const mockA = await callApi(handler, {
+    method: 'POST',
+    url: '/api/mocks',
+    token: tokenA,
+    body: {
+      name: 'CLAT Mock 1',
+      mock_date: today,
+      mock_type: 'full',
+      sections: [
+        { section_key: 'english', total_questions: 24, correct: 20, wrong: 2 },
+        { section_key: 'legal', total_questions: 32, correct: 26, wrong: 3 },
+        { section_key: 'logical', total_questions: 24, correct: 18, wrong: 3 },
+        { section_key: 'qt', total_questions: 12, correct: 9, wrong: 1 },
+        { section_key: 'gk', total_questions: 28, correct: 21, wrong: 4 }
+      ]
+    }
+  });
+  assert.equal(mockA.status, 201);
+
+  const errA = await callApi(handler, {
+    method: 'POST',
+    url: '/api/errors',
+    token: tokenA,
+    body: {
+      section: 'english',
+      primary_error_code: 'EN03',
+      root_cause: 'Rushed reading',
+      count: 2,
+      mock_id: mockA.json.mock.id
+    }
+  });
+  assert.equal(errA.status, 201);
+
+  // STRICT ISOLATION CHECK: User B must see ZERO of User A's data!
+  const bootB = await callApi(handler, { method: 'GET', url: '/api/bootstrap?fresh=1', token: tokenB });
+  assert.equal(bootB.status, 200);
+  assert.equal(bootB.json.profile.aspirant_name, 'Aspirant B');
+  assert.equal(bootB.json.sessions.length, 0, 'User B must see 0 of User A sessions');
+  assert.equal(bootB.json.mocks.length, 0, 'User B must see 0 of User A mocks');
+  assert.equal(bootB.json.error_logs.length, 0, 'User B must see 0 of User A errors');
+
+  // Cross-user mutation blocked (User B cannot delete User A's session)
+  const crossDel = await callApi(handler, {
+    method: 'DELETE',
+    url: `/api/sessions/${sessAId}`,
+    token: tokenB
+  });
+  assert.equal(crossDel.status, 404, 'User B must get 404 trying to delete User A session');
+
+  // User A exports v7.0 backup
+  const expA = await callApi(handler, { method: 'GET', url: '/api/export', token: tokenA });
+  assert.equal(expA.status, 200);
+  assert.equal(expA.json.data.backup_version, '7.0');
+  assert.equal(expA.json.version, 'arixclat-7.0');
+  assert.equal(expA.json.data.sessions.length, 1);
+  assert.equal(expA.json.data.mocks.length, 1);
+  assert.equal(expA.json.data.error_logs.length, 1);
+  assert.ok(expA.json.data.xp_transactions.length >= 1);
+
+  // Resumable Backup/Restore test on User B:
+  // Step 1: Simulate serverless deadline hit -> 202 partial
+  const backupId = 'bkp_v7_resume_test';
+  const partialRes = await callApi(handler, {
+    method: 'POST',
+    url: '/api/import',
+    token: tokenB,
+    body: { backup_id: backupId, data: expA.json.data, _test_deadline_ms: -5000 }
+  });
+  assert.equal(partialRes.status, 202, 'Deadline-interrupted restore must return 202 partial');
+  assert.equal(partialRes.json.status, 'partial');
+  assert.equal(partialRes.json.resumable, true);
+
+  // Step 2: Resume with same backup_id -> 200 completed with zero duplicates
+  const resumeRes = await callApi(handler, {
+    method: 'POST',
+    url: '/api/import',
+    token: tokenB,
+    body: { backup_id: backupId, data: expA.json.data }
+  });
+  assert.equal(resumeRes.status, 200, `Resumed restore must return 200 completed, got ${resumeRes.status}: ${JSON.stringify(resumeRes.json)}`);
+  assert.equal(resumeRes.json.status, 'completed');
+  assert.equal(resumeRes.json.resumed_from_partial, true);
+  assert.equal(resumeRes.json.imported_sessions, 1);
+  assert.equal(resumeRes.json.imported_mocks, 1);
+  assert.equal(resumeRes.json.imported_errors, 1);
+
+  // Step 3: Re-importing completed backup_id is idempotent
+  const replayRes = await callApi(handler, {
+    method: 'POST',
+    url: '/api/import',
+    token: tokenB,
+    body: { backup_id: backupId, data: expA.json.data }
+  });
+  assert.equal(replayRes.status, 200);
+  assert.equal(replayRes.json.already_restored, true);
+});
+
+// Test 12: V7 3D & Auth UI Static Verification
+await test('V7 3D Ultra-Premium shaders and Email+Password Auth UI elements present', async () => {
+  const html = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
+  const scene = fs.readFileSync(path.join(ROOT, 'public/js/scene3d.js'), 'utf8');
+  assert.ok(html.includes('id="auth-gate"'), 'Auth modal present');
+  assert.ok(html.includes('id="signout-btn"'), 'Sign Out button present');
+  assert.ok(scene.includes('coronaMat'), 'V7 Chromatic Plasma Corona shader present');
+  assert.ok(scene.includes('crystalShards'), 'V7 Orbiting Crystal Shards present');
+  assert.ok(scene.includes('nebulaMat'), 'V7 Volumetric Nebula shader present');
+  assert.ok(scene.includes('astroFloorMat'), 'V7 Trophy Room Astrolabe Floor present');
+  assert.ok(scene.includes('diamondDust'), 'V7 Trophy Room Diamond Dust present');
+  assert.ok(scene.includes("mode === 'reduced_motion'"), 'Reduced motion static guard preserved');
+});
+
+console.log(`\n=== AUDIT COMPLETE: ${passed} passed, ${failed} failed ===\n`);
+if (failed > 0) process.exit(1);

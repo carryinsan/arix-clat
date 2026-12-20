@@ -1,9 +1,13 @@
-// Zero-dependency Upstash Redis REST client with in-memory fallback rate limiter & distributed locks
+// Zero-dependency Upstash Redis REST client with owner-token compare-and-delete locks
+// Redis accelerates contention control; PostgreSQL unique ledgers/RPCs remain the financial authority.
+import crypto from 'node:crypto';
 import { CONFIG } from './config.js';
 
-// In-memory fallback stores (protect rate limits & reward locks even when Redis is unreachable)
 const memRateLimits = new Map();
-const memLocks = new Map();
+const memLocks = new Map(); // lockKey -> { token, expiresAt }
+
+const RELEASE_LUA =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
 function memRateLimitCheck(bucket, maxRequests, windowSeconds) {
   const now = Date.now();
@@ -69,7 +73,6 @@ export const redis = {
     const key = `arix:rl:${bucket}`;
     const count = await command(['INCR', key]);
     if (count === null) {
-      // Never fail open: enforce local in-memory rate limit when Redis is down
       return memRateLimitCheck(bucket, maxRequests, windowSeconds);
     }
     if (count === 1) {
@@ -82,28 +85,34 @@ export const redis = {
     };
   },
 
-  // Concurrency lock for idempotent XP/Shard transactions & reward claims
-  async acquireLock(lockKey, ttlSeconds = 8) {
+  // Owner-token concurrency lock (returns opaque lock token string on success, or null if busy)
+  async acquireLock(lockKey, ttlSeconds = 15) {
     const now = Date.now();
     const existingMem = memLocks.get(lockKey);
-    if (existingMem && existingMem > now) return false;
-    memLocks.set(lockKey, now + ttlSeconds * 1000);
+    if (existingMem && existingMem.expiresAt > now) return null;
+    const token = crypto.randomBytes(12).toString('hex');
+    memLocks.set(lockKey, { token, expiresAt: now + ttlSeconds * 1000 });
 
-    const res = await command(['SET', `arix:lock:${lockKey}`, '1', 'NX', 'EX', String(ttlSeconds)]);
+    const res = await command(['SET', `arix:lock:${lockKey}`, token, 'NX', 'EX', String(ttlSeconds)]);
     if (res === null) {
-      // Redis unavailable: rely on local in-memory lock already acquired
-      return true;
+      // Redis unavailable: process-local lock acquired (PostgreSQL unique constraints enforce cross-instance safety)
+      return token;
     }
     if (res !== 'OK') {
       memLocks.delete(lockKey);
-      return false;
+      return null;
     }
-    return true;
+    return token;
   },
 
-  async releaseLock(lockKey) {
-    memLocks.delete(lockKey);
-    await command(['DEL', `arix:lock:${lockKey}`]);
+  // Safe compare-and-delete release: never deletes another request's lock if TTL expired
+  async releaseLock(lockKey, token) {
+    const existingMem = memLocks.get(lockKey);
+    if (existingMem && (!token || existingMem.token === token)) {
+      memLocks.delete(lockKey);
+    }
+    if (!token) return;
+    await command(['EVAL', RELEASE_LUA, '1', `arix:lock:${lockKey}`, token]);
   },
 
   async invalidateAnalyticsCache() {

@@ -75,8 +75,10 @@ const app = {
       setConnStatus(true, 'Supabase + Redis Live');
       if (rerender) renderCurrentView();
     } catch (err) {
-      if (err.status === 401 && err.data?.pin_required) {
-        showPinGate();
+      if (err.status === 401 && (err.data?.auth_required || err.data?.pin_required)) {
+        setToken('');
+        setConnStatus(false, 'Sign In Required');
+        showAuthGate('login');
         return;
       }
       setConnStatus(false, 'Connection Issue');
@@ -84,7 +86,7 @@ const app = {
         <div class="glass-card" style="max-width:620px;margin:40px auto;">
           <h2 style="margin-bottom:8px;">Backend Initialization Required</h2>
           <p class="muted small" style="margin-bottom:12px;">${esc(err.message)}</p>
-          <p class="small">If this is your first launch, paste and run <code>supabase_schema.sql</code> once in your Supabase SQL Editor, then click Retry.</p>
+          <p class="small">Paste and run <code>supabase_v7_patch.sql</code> (or <code>supabase_schema.sql</code>) once in your Supabase SQL Editor to grant <code>service_role</code> privileges and initialize multi-user isolation, then click Retry.</p>
           <button class="btn btn-primary" style="margin-top:14px;" onclick="location.reload()">Retry Connection</button>
         </div>`;
     }
@@ -181,6 +183,13 @@ function applyProfileChrome(state) {
 
   const vMode = p.visual_mode || getSavedVisualMode();
   document.body.classList.toggle('reduced-motion', vMode === 'reduced_motion');
+
+  const acctBar = document.getElementById('account-bar');
+  const acctEmail = document.getElementById('nav-account-email');
+  if (acctBar && acctEmail && p.account_email) {
+    acctEmail.textContent = p.account_email;
+    acctBar.classList.remove('hidden');
+  }
 }
 
 function setConnStatus(ok, label) {
@@ -190,9 +199,28 @@ function setConnStatus(ok, label) {
   if (txt) txt.textContent = label;
 }
 
-function showPinGate() {
-  document.getElementById('pin-gate').classList.remove('hidden');
-  document.getElementById('pin-gate-input')?.focus();
+let currentAuthMode = 'login';
+
+function setAuthMode(mode) {
+  currentAuthMode = mode === 'signup' ? 'signup' : 'login';
+  document.querySelectorAll('.auth-tab').forEach((tab) => {
+    tab.classList.toggle('active', tab.dataset.authMode === currentAuthMode);
+  });
+  const isSignup = currentAuthMode === 'signup';
+  document.getElementById('auth-name-wrap')?.classList.toggle('hidden', !isSignup);
+  const heading = document.getElementById('auth-heading');
+  const submitBtn = document.getElementById('auth-submit-btn');
+  const pwdInput = document.getElementById('auth-password-input');
+  if (heading) heading.textContent = isSignup ? 'Create Your ArixCLAT Vault' : 'Sign In to Your Command Center';
+  if (submitBtn) submitBtn.textContent = isSignup ? 'Create Account & Enter' : 'Sign In';
+  if (pwdInput) pwdInput.setAttribute('autocomplete', isSignup ? 'new-password' : 'current-password');
+  document.getElementById('auth-gate-error')?.classList.add('hidden');
+}
+
+function showAuthGate(mode = 'login') {
+  setAuthMode(mode);
+  document.getElementById('auth-gate')?.classList.remove('hidden');
+  document.getElementById('auth-email-input')?.focus();
 }
 
 // Lossless chunked offline sync (handles > 50 queued entries in batches without ever discarding unsynced/failed items)
@@ -263,20 +291,50 @@ function wireChromeEvents() {
     }
   });
 
-  document.getElementById('pin-gate-form')?.addEventListener('submit', async (e) => {
+  document.querySelectorAll('.auth-tab').forEach((tab) => {
+    tab.addEventListener('click', () => setAuthMode(tab.dataset.authMode));
+  });
+
+  document.getElementById('auth-gate-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const pin = document.getElementById('pin-gate-input').value;
-    const errEl = document.getElementById('pin-gate-error');
-    errEl.classList.add('hidden');
+    const email = document.getElementById('auth-email-input')?.value?.trim() || '';
+    const password = document.getElementById('auth-password-input')?.value || '';
+    const aspirant_name = document.getElementById('auth-name-input')?.value?.trim() || '';
+    const errEl = document.getElementById('auth-gate-error');
+    const submitBtn = document.getElementById('auth-submit-btn');
+    errEl?.classList.add('hidden');
+    if (submitBtn) submitBtn.disabled = true;
     try {
-      const res = await apiFetch('/api/auth/verify', { method: 'POST', body: { pin } });
+      const endpoint = currentAuthMode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
+      const payload = currentAuthMode === 'signup' ? { email, password, aspirant_name } : { email, password };
+      const res = await apiFetch(endpoint, { method: 'POST', body: payload });
       if (res.token) setToken(res.token);
-      document.getElementById('pin-gate').classList.add('hidden');
+      document.getElementById('auth-gate')?.classList.add('hidden');
+      document.getElementById('auth-gate-form')?.reset();
+      app.toast(currentAuthMode === 'signup' ? 'Private ArixCLAT vault created!' : 'Signed in to your vault.', 'gold');
       await app.refreshState();
+      await syncOfflineQueue();
     } catch (err) {
-      errEl.textContent = err.message;
-      errEl.classList.remove('hidden');
+      if (errEl) {
+        errEl.textContent = err.message;
+        errEl.classList.remove('hidden');
+      }
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
+  });
+
+  document.getElementById('signout-btn')?.addEventListener('click', () => {
+    setToken('');
+    appState = null;
+    destroyAllCharts();
+    cleanup3DScenes();
+    document.getElementById('account-bar')?.classList.add('hidden');
+    document.getElementById('view-root').innerHTML = `
+      <div class="loading-state">
+        <p class="muted">Signed out safely. Sign in to resume your CLAT 2028 command center.</p>
+      </div>`;
+    showAuthGate('login');
   });
 
   document.getElementById('sync-now-btn')?.addEventListener('click', syncOfflineQueue);

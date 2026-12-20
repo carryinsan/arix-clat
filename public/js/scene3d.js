@@ -553,6 +553,72 @@ export async function mountProgressionCore(container, coreStage, visualModeOrLow
       dom.addEventListener('pointerleave', onPointerLeave);
     }
 
+    // V7 Ultra-Premium: Dual-Layer GLSL Chromatic Plasma Corona & Orbiting Crystal Shards
+    const coronaMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uColorA: { value: accent.clone() },
+        uColorB: { value: new THREE.Color('#facc15') }
+      },
+      vertexShader: `
+        varying vec3 vNormal;
+        varying vec3 vViewPos;
+        varying vec3 vPos;
+        void main() {
+          vPos = position;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vViewPos = -mvPos.xyz;
+          vNormal = normalize(normalMatrix * normal);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uColorA;
+        uniform vec3 uColorB;
+        varying vec3 vNormal;
+        varying vec3 vViewPos;
+        varying vec3 vPos;
+        void main() {
+          float fres = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewPos))), 2.6);
+          float plasma = 0.5 + 0.5 * sin(vPos.y * 5.0 - uTime * 3.1 + sin(vPos.x * 4.0 + uTime * 2.0));
+          vec3 col = mix(uColorA, uColorB, plasma);
+          gl_FragColor = vec4(col, fres * (0.34 + plasma * 0.24));
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide
+    });
+    const coronaShell = new THREE.Mesh(new THREE.IcosahedronGeometry(1.78, 3), coronaMat);
+    rootGroup.add(coronaShell);
+
+    const crystalShards = [];
+    const shardGeo = new THREE.OctahedronGeometry(0.11, 0);
+    const shardMat = new THREE.MeshPhysicalMaterial({
+      color: 0xfacc15,
+      emissive: accent,
+      emissiveIntensity: 0.65,
+      metalness: 0.25,
+      roughness: 0.1,
+      transmission: 0.6,
+      thickness: 0.4,
+      clearcoat: 1.0
+    });
+    const shardCount = mode === 'immersive' ? 12 : 6;
+    for (let i = 0; i < shardCount; i++) {
+      const sh = new THREE.Mesh(shardGeo, shardMat);
+      sh.userData = {
+        angle: (i / shardCount) * Math.PI * 2,
+        radius: 2.05 + (i % 3) * 0.26,
+        speed: 0.45 + (i % 4) * 0.14,
+        yAmp: 0.35 + (i % 2) * 0.2
+      };
+      rootGroup.add(sh);
+      crystalShards.push(sh);
+    }
+
     const renderFrame = (t = 0.6) => {
       if (!isDragging) {
         spinVel *= 0.94;
@@ -581,6 +647,16 @@ export async function mountProgressionCore(container, coreStage, visualModeOrLow
       });
       particles.rotation.y = t * 0.12;
       particles.rotation.x = Math.sin(t * 0.25) * 0.08;
+      coronaMat.uniforms.uTime.value = t;
+      coronaShell.rotation.y = -t * 0.28;
+      coronaShell.rotation.x = Math.sin(t * 0.4) * 0.18;
+      crystalShards.forEach((sh, idx) => {
+        const d = sh.userData;
+        const ang = d.angle + t * d.speed;
+        sh.position.set(Math.cos(ang) * d.radius, Math.sin(t * 1.6 + idx) * d.yAmp, Math.sin(ang) * d.radius);
+        sh.rotation.x = t * 1.4 + idx;
+        sh.rotation.y = t * 1.9;
+      });
       const pulse = 1 + Math.sin(t * 2.1) * 0.055;
       halo.scale.set(4.3 * pulse, 4.3 * pulse, 1);
       keyLight.intensity = 4.5 + Math.sin(t * 2.4) * 0.55;
@@ -1085,6 +1161,37 @@ export async function mountAscentWorld(container, realms, onSelectRealm, visualM
       dom.addEventListener('wheel', onWheel, { passive: false });
     }
 
+    // V7 Ultra-Premium: Volumetric GLSL Cosmic Nebula Horizon Cloud
+    const nebulaMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 } },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        varying vec2 vUv;
+        void main() {
+          vec2 p = vUv * 2.0 - 1.0;
+          float r = length(p);
+          float swirl = sin(p.x * 4.5 + uTime * 0.35) * cos(p.y * 4.0 - uTime * 0.25);
+          float cloud = smoothstep(1.05, 0.15, r) * (0.45 + 0.55 * (0.5 + 0.5 * swirl));
+          vec3 col = mix(vec3(0.08, 0.28, 0.62), vec3(0.42, 0.16, 0.72), 0.5 + 0.5 * sin(p.x * 2.5 + uTime * 0.2));
+          col = mix(col, vec3(0.95, 0.75, 0.22), smoothstep(0.55, 0.95, swirl) * 0.25);
+          gl_FragColor = vec4(col, cloud * 0.24);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const nebulaPlane = new THREE.Mesh(new THREE.PlaneGeometry(76, 36), nebulaMat);
+    nebulaPlane.position.set(0, 12, -30);
+    scene.add(nebulaPlane);
+
     const onResize = () => {
       const nw = container.clientWidth || 860;
       const nh = container.clientHeight || 440;
@@ -1105,6 +1212,7 @@ export async function mountAscentWorld(container, realms, onSelectRealm, visualM
         const t = clock.getElapsedTime();
         stars.rotation.y = t * 0.015;
         if (auroraMat) auroraMat.uniforms.uTime.value = t;
+        if (nebulaMat) nebulaMat.uniforms.uTime.value = t;
         for (const bm of holoBeamMats) bm.uniforms.uTime.value = t;
         monuments.forEach((m) => {
           if (m.unlocked) {
@@ -1301,9 +1409,72 @@ export async function mountTrophyRoom(container, item, visualModeOrLowPower = 'i
       window.addEventListener('pointerup', onTUp);
     }
 
+    // V7 Ultra-Premium: Engraved Astrolabe Hologram Floor & Floating Diamond Dust
+    const astroFloorGeo = new THREE.RingGeometry(1.15, 2.35, 64);
+    const astroFloorMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uAccent: { value: accent.clone() }
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uAccent;
+        varying vec2 vUv;
+        void main() {
+          vec2 c = vUv - 0.5;
+          float d = length(c) * 2.0;
+          float a = atan(c.y, c.x);
+          float rings = smoothstep(0.03, 0.0, abs(fract(d * 5.0) - 0.5));
+          float ticks = smoothstep(0.05, 0.0, abs(sin(a * 18.0 + uTime * 0.4))) * step(0.45, d);
+          float alpha = (rings * 0.55 + ticks * 0.35) * smoothstep(1.0, 0.55, d) * 0.55;
+          gl_FragColor = vec4(uAccent, alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide
+    });
+    const astroFloor = new THREE.Mesh(astroFloorGeo, astroFloorMat);
+    astroFloor.rotation.x = -Math.PI / 2;
+    astroFloor.position.y = -1.16;
+    scene.add(astroFloor);
+
+    const dustCount = mode === 'immersive' ? 90 : 35;
+    const dustPos = new Float32Array(dustCount * 3);
+    for (let i = 0; i < dustCount; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const rad = 0.7 + Math.random() * 1.9;
+      dustPos[i * 3] = Math.cos(ang) * rad;
+      dustPos[i * 3 + 1] = -0.9 + Math.random() * 2.6;
+      dustPos[i * 3 + 2] = Math.sin(ang) * rad;
+    }
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+    const dustMat = new THREE.PointsMaterial({
+      color: 0xffffff,
+      size: 0.045,
+      transparent: true,
+      opacity: 0.7,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const diamondDust = new THREE.Points(dustGeo, dustMat);
+    scene.add(diamondDust);
+
     const renderFrame = (t = 0.7) => {
       if (!dragging) { dragVel *= 0.93; dragAngle += dragVel; }
       holoMat.uniforms.uTime.value = t;
+      astroFloorMat.uniforms.uTime.value = t;
+      astroFloor.rotation.z = t * 0.18;
+      diamondDust.rotation.y = -t * 0.14;
       trophyFresnelMat.uniforms.uTime.value = t;
       trophy.rotation.y = t * 0.65 + dragAngle;
       trophy.position.y = 0.42 + Math.sin(t * 1.8) * 0.1;

@@ -1,6 +1,7 @@
 // Zero-dependency Supabase PostgREST client (server-only)
 // Properly supports BOTH new-format Supabase Secret Keys (`sb_secret_...` via `apikey` header ONLY)
-// and legacy JWT `service_role` keys (`eyJ...` via `apikey` + `Authorization: Bearer`).
+// and legacy JWT `service_role` keys (`eyJ...` via `apikey` + `Authorization: Bearer`),
+// plus transactional PostgreSQL RPC execution (`db.rpc`).
 import { CONFIG } from './config.js';
 
 function buildHeaders(extra = {}) {
@@ -9,11 +10,9 @@ function buildHeaders(extra = {}) {
   const headers = {
     apikey: key,
     'Content-Type': 'application/json',
-    'User-Agent': 'ArixCLAT-Server/5.0 (Node.js)',
+    'User-Agent': 'ArixCLAT-Server/7.0 (Node.js)',
     ...extra
   };
-  // Per official Supabase docs: `sb_secret_...` keys are NOT JWTs and MUST NOT be sent
-  // in `Authorization: Bearer`, which causes PostgREST/Gateway 401/403 rejections.
   if (isLegacyJwt) {
     headers.Authorization = `Bearer ${key}`;
   }
@@ -44,7 +43,6 @@ async function request(path, options = {}, attempt = 0) {
     }
     if (!res.ok) {
       const code = data && typeof data === 'object' ? data.code : undefined;
-      // Retry once on transient Supabase gateway clock-skew during sb_secret_ -> JWT exchange
       if (attempt === 0 && (code === 'PGRST303' || res.status === 502 || res.status === 503)) {
         await sleep(350);
         return request(path, options, 1);
@@ -96,6 +94,13 @@ export const db = {
     return request(`${table}?${filterQuery}`, {
       method: 'DELETE',
       headers: { Prefer: 'return=representation' }
+    });
+  },
+
+  async rpc(fnName, params = {}) {
+    return request(`rpc/${fnName}`, {
+      method: 'POST',
+      body: params
     });
   },
 

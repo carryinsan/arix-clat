@@ -29,18 +29,30 @@ export function evaluateSessionIntegrity({ incoming, recentSessionsSameDay, allD
     Math.min(700, Math.round(historicalMax * 2.5))
   );
 
-  if (incoming.total_questions > softThreshold && !incoming.force_duplicate) {
+  const hardSessionCap = Number(CONFIG.limits.maxSingleSessionQuestions || 350);
+  if (incoming.total_questions > hardSessionCap) {
+    return {
+      ok: false,
+      status: 400,
+      warning: false,
+      code: 'SESSION_VOLUME_EXCEEDED',
+      message: `Single-session question count (${incoming.total_questions}) exceeds the realistic per-session limit (${hardSessionCap}). Split marathon practice into separate sessions.`
+    };
+  }
+  if (incoming.total_questions > softThreshold) {
     return {
       ok: false,
       status: 409,
       warning: true,
       code: 'PLAUSIBILITY_CHECK',
-      message: `You entered ${incoming.total_questions} questions in a single session (above your usual range). Confirm if this was an intentional marathon session — no penalty applies.`
+      message: `You entered ${incoming.total_questions} questions in a single session (above your usual range of ${softThreshold}). Split into separate sessions for accurate tracking.`
     };
   }
 
   // 3. Smart Duplicate Detection (5-minute window, identical counts, unit & slot)
-  if (!incoming.force_duplicate) {
+  // confirm_duplicate ONLY overrides duplicate detection (and is recorded in audit_records) — NEVER volume limits!
+  const duplicateConfirmed = Boolean(incoming.confirm_duplicate);
+  if (!duplicateConfirmed) {
     const now = Date.now();
     const dup = recentSessionsSameDay.find((r) => {
       const ageMs = now - new Date(r.created_at).getTime();

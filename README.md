@@ -1,11 +1,15 @@
-# ArixCLAT — Personal CLAT 2028 Performance Intelligence & Gamified Progression System
+# ArixCLAT V7 — Personal CLAT 2028 Performance Intelligence
 
-## 1-Minute Vercel Free Tier Deployment
-1. **Supabase Setup (Run Once)**: Open your Supabase SQL Editor, paste the entire contents of `supabase_schema.sql`, and click **Run**.
-2. **GitHub Push (Keep Repository PRIVATE)**: Extract this ZIP directly into a **Private** GitHub repository (all files sit cleanly at the root, zero empty folders).
-3. **Deploy on Vercel Hobby (Free Tier)**: Import the GitHub repo in Vercel. No build command needed (Framework Preset: **Other**, Output Directory: `public`). Vercel deploys `api/index.js` as a **single serverless function** (1 of 12 Hobby limit).
-4. **Optional Security Hardening**: You can override backend keys via Vercel Project Environment Variables (`.env.example`) and enable a **Vault PIN** inside **Blueprint & Vault** settings to lock public access to your Vercel URL.
+## 2-Step Zero-Env Deployment (GitHub + Vercel + Supabase)
 
-## Architecture Highlights
-- **12 Interconnected Systems**: Command Center, Daily Pulse (Express/Standard/Detailed + multi-session + offline queue), Error Vault (132-code hierarchical taxonomy + root cause + 6-stage evidence lifecycle), Mock Intelligence (5 live section cards + Mock Autopsy + Provider Comparison), Performance Intelligence (12 deterministic metrics + 10 advanced detectors + Personal Performance Twin), AI Analyst (Groq 3-key rotating failover + 3-part Evidence Standard), 3D Arix Ascent (Three.js 8-Realm world + 5 Weekly Bosses), 3D Trophy Room & Reward Vault (90 achievements, 5 rarities, 3 non-interchangeable currencies), Reporting Suite (10 reports + jsPDF Premium PDF + CSV/JSON backup), and CLAT 2028 Blueprint Customizer.
-- **Zero-Dependency Backend**: Pure Node.js 18+ `fetch` against Supabase PostgREST, Upstash Redis REST, and Groq REST for sub-100ms cold starts.
+1. **Run SQL Once in Supabase SQL Editor**:
+   - **Existing database (fixes HTTP 403 `permission denied for table profile` + upgrades to V7)**: Paste and run `supabase_v7_patch.sql` once.
+   - **Brand-new database**: Paste and run `supabase_schema.sql` once.
+   - Both scripts are 100% idempotent, grant explicit `service_role` table/sequence/function privileges (fixing Supabase's October 30, 2026 default-grant policy change), create `public.users`, add per-user `user_id` isolation across all 19 user tables, and install atomic PostgreSQL RPCs (`arix_credit_ledger`, `arix_claim_reward`).
+
+2. **Deploy to Vercel (ZERO Vercel Environment Variables Needed)**:
+   - Push the root contents of this ZIP directly to your GitHub repo and connect to Vercel.
+   - Open your deployed URL, click **Create Account**, enter any email + password (instant access, no email verification required), and start logging. Every user's data is strictly isolated by `user_id`.
+
+## Verification
+Run `node scripts/redteam-audit.js` locally to verify all 12 schema-strict security, integrity, isolation, and resumable restore tests.

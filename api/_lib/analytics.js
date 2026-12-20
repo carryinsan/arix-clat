@@ -86,23 +86,69 @@ export function selectComparableMocks(mocks, mockResults = []) {
   }
 
   if (!pool.length) {
-    return { type: null, signature: null, mocks: [], normalized_pct_avg: null };
+    return {
+      mocks: [],
+      comparable_ids: new Set(),
+      comparable_results: [],
+      type: null,
+      maxMarks: null,
+      signature: null,
+      normalized_pct_avg: null,
+      excluded_count: 0,
+      limitations: ['No completed mocks recorded yet.']
+    };
   }
 
-  // Exact comparability grouping: mock_type + blueprint_version + exact max_marks + marking scheme + section structure
-  const anchor = pool[pool.length - 1];
-  const anchorSig = getMockComparabilitySignature(anchor, resultsByMockId);
-  const comparable = pool.filter((m) => getMockComparabilitySignature(m, resultsByMockId) === anchorSig);
+  // Exact Comparability Signature: mock_type + blueprint_id + max_marks + marking_scheme + section_structure
+  const sigOf = (m) => {
+    const bp = String(m.blueprint_id || 'clat-standard-120').toLowerCase();
+    const mm = Number(m.max_marks || 0).toFixed(2);
+    const pos = Number(m.positive_mark ?? 1).toFixed(2);
+    const neg = Number(m.negative_mark ?? 0.25).toFixed(2);
+    const secs = (resultsByMockId.get(m.id) || [])
+      .map((r) => `${String(r.section_key || '').toLowerCase()}:${Number(r.total_questions || 0)}`)
+      .sort()
+      .join(',');
+    return `${m.mock_type}|${bp}|${mm}|${pos}:${neg}|${secs}`;
+  };
 
-  const normalizedPcts = pool
+  const latest = pool[pool.length - 1];
+  const latestSig = sigOf(latest);
+  const comparable = pool.filter((m) => sigOf(m) === latestSig);
+  const comparableIds = new Set(comparable.map((m) => m.id));
+  const comparableResults = (mockResults || []).filter((r) => comparableIds.has(r.mock_id));
+  const excludedCount = Math.max(0, sorted.length - comparable.length);
+
+  // Bug 5 Fix: Compute normalized_pct_avg EXCLUSIVELY from the final comparable group (never the unfiltered pool!)
+  const normalizedPcts = comparable
     .filter((m) => Number(m.max_marks || 0) > 0)
     .map((m) => (Number(m.net_score || 0) / Number(m.max_marks)) * 100);
   const normalizedPctAvg = normalizedPcts.length ? round2(mean(normalizedPcts)) : null;
 
-  return { type: chosenType, signature: anchorSig, mocks: comparable, normalized_pct_avg: normalizedPctAvg };
+  const limitations = [];
+  if (excludedCount > 0) {
+    limitations.push(
+      `Excluded ${excludedCount} mock(s) with different type, blueprint, mark scale, or section structure to prevent blended distortion.`
+    );
+  }
+  if (comparable.length < 2) {
+    limitations.push('Fewer than 2 comparable mocks in the active group — velocity and SD require at least 2 matching mocks.');
+  }
+
+  return {
+    mocks: comparable,
+    comparable_ids: comparableIds,
+    comparable_results: comparableResults,
+    type: chosenType,
+    maxMarks: Number(latest.max_marks || 0) || null,
+    signature: latestSig,
+    normalized_pct_avg: normalizedPctAvg,
+    excluded_count: excludedCount,
+    limitations
+  };
 }
 
-export function computeEvidenceConfidence({ dailyLogs, mocks, errorLogs }) {
+export function computeEvidenceConfidence({ dailyLogs, mocks, mockResults = [], errorLogs }) {
   const fullMocks = mocks.filter((m) => m.mock_type === 'full');
   const totalMocks = mocks.length;
   const activeDays = dailyLogs.filter(
@@ -114,7 +160,7 @@ export function computeEvidenceConfidence({ dailyLogs, mocks, errorLogs }) {
   let score = 20;
   let reason = 'Too little recorded data yet. Log daily practice, errors, and comparable mocks to strengthen reliability.';
 
-  const comparableGroup = selectComparableMocks(mocks);
+  const comparableGroup = selectComparableMocks(mocks, mockResults);
   const comparableCount = comparableGroup.mocks.length;
   const timedMocks = comparableGroup.mocks.filter((m) => Number(m.time_taken_minutes || 0) > 0).length;
   const qualityBonus = Math.min(12, comparableCount * 2 + timedMocks * 2);
@@ -477,7 +523,7 @@ export function computeAdvancedDetectors({
 }) {
   const tz = profile?.timezone || 'Asia/Kolkata';
   const detectors = [];
-  const { mocks: compMocks } = selectComparableMocks(mocks);
+  const { mocks: compMocks, comparable_results: compResults } = selectComparableMocks(mocks, mockResults);
 
   // 1. Weakness Convergence & Section Dependency
   const rootMap = {};
@@ -766,7 +812,7 @@ export function computeJourneyArchive({ dailyLogs, mocks, errorLogs, unlockedRew
 }
 
 export function computePersonalPerformanceTwin({ dailyLogs, mocks, mockResults, errorLogs, dimensions, consistency, confidence }) {
-  const { mocks: compMocks, type: compType } = selectComparableMocks(mocks);
+  const { mocks: compMocks, type: compType, comparable_results: compResults, normalized_pct_avg: compNormAvg, limitations: compLimitations } = selectComparableMocks(mocks, mockResults);
 
   const months = {};
   for (const log of dailyLogs) {

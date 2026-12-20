@@ -1,5 +1,5 @@
 // Single Consolidated Vercel Serverless Function for ArixCLAT V3 (1/12 Hobby Plan Limit)
-import { CONFIG, hashPin, signSessionToken, verifySessionToken } from './_lib/config.js';
+import { CONFIG, hashPassword, verifyPassword, signUserToken, verifyUserToken, hashPin } from './_lib/config.js';
 import { evaluateSessionIntegrity, evaluateErrorResolutionEvidence } from './_lib/integrity.js';
 import { db as defaultDb } from './_lib/supabase.js';
 import { redis as defaultRedis } from './_lib/redis.js';
@@ -70,12 +70,156 @@ function getClientIp(req) {
   return req.socket?.remoteAddress || 'local';
 }
 
-export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalystQuery = defaultRunAnalyst } = {}) {
+
+const USER_SCOPED_TABLES = new Set([
+  'profile',
+  'exam_blueprints',
+  'daily_logs',
+  'study_sessions',
+  'section_performance',
+  'mocks',
+  'mock_results',
+  'error_logs',
+  'error_occurrences',
+  'performance_metrics',
+  'weekly_reports',
+  'monthly_reports',
+  'goals',
+  'missions',
+  'xp_transactions',
+  'mastery_records',
+  'rewards',
+  'audit_records',
+  'app_state_store'
+]);
+
+const USER_SCOPED_UPSERT_TABLES = new Set([
+  'exam_blueprints',
+  'daily_logs',
+  'section_performance',
+  'missions',
+  'rewards'
+]);
+
+function scopeAppStateQuery(query, userId) {
+  const prefix = `${userId}::`;
+  return String(query || '').replace(/state_key=eq\.([^&]+)/g, (_, val) => {
+    const decoded = decodeURIComponent(val);
+    const full = decoded.startsWith(prefix) ? decoded : `${prefix}${decoded}`;
+    return `state_key=eq.${encodeURIComponent(full)}`;
+  });
+}
+
+function stripAppStatePrefix(rows, userId) {
+  const prefix = `${userId}::`;
+  if (!Array.isArray(rows)) return rows;
+  return rows.map((r) => {
+    if (r && typeof r.state_key === 'string' && r.state_key.startsWith(prefix)) {
+      return { ...r, state_key: r.state_key.slice(prefix.length) };
+    }
+    return r;
+  });
+}
+
+function createUserScopedDb(rootDb, userId) {
+  const uid = String(userId);
+  const uidFilter = `user_id=eq.${encodeURIComponent(uid)}`;
+  const prefix = `${uid}::`;
+
+  function withUserFilter(table, query = '') {
+    if (!USER_SCOPED_TABLES.has(table)) return query;
+    const q = table === 'app_state_store' ? scopeAppStateQuery(query, uid) : String(query || '');
+    return q ? `${uidFilter}&${q}` : uidFilter;
+  }
+
+  function withUserPayload(table, payload) {
+    if (!USER_SCOPED_TABLES.has(table)) return payload;
+    const tagRow = (row) => {
+      if (!row || typeof row !== 'object') return row;
+      const copy = { ...row, user_id: uid };
+      if (table === 'app_state_store' && typeof copy.state_key === 'string' && !copy.state_key.startsWith(prefix)) {
+        copy.state_key = `${prefix}${copy.state_key}`;
+      }
+      return copy;
+    };
+    return Array.isArray(payload) ? payload.map(tagRow) : tagRow(payload);
+  }
+
+  return {
+    health: () => rootDb.health(),
+    rpc: (fnName, params = {}) => (typeof rootDb.rpc === 'function' ? rootDb.rpc(fnName, params) : Promise.reject(new Error('RPC not available'))),
+    select: async (table, query = '') => {
+      const res = await rootDb.select(table, withUserFilter(table, query));
+      return table === 'app_state_store' ? stripAppStatePrefix(res, uid) : res;
+    },
+    insert: async (table, payload, options) => {
+      const res = await rootDb.insert(table, withUserPayload(table, payload), options);
+      return table === 'app_state_store' ? stripAppStatePrefix(res, uid) : res;
+    },
+    upsert: async (table, payload, onConflict) => {
+      let conflict = onConflict;
+      if (USER_SCOPED_UPSERT_TABLES.has(table) && conflict && !String(conflict).startsWith('user_id,')) {
+        conflict = `user_id,${conflict}`;
+      }
+      const res = await rootDb.upsert(table, withUserPayload(table, payload), conflict);
+      return table === 'app_state_store' ? stripAppStatePrefix(res, uid) : res;
+    },
+    update: async (table, query, payload) => {
+      const cleanPayload = payload && typeof payload === 'object' ? { ...payload } : payload;
+      if (cleanPayload && typeof cleanPayload === 'object') delete cleanPayload.user_id;
+      const res = await rootDb.update(table, withUserFilter(table, query), cleanPayload);
+      return table === 'app_state_store' ? stripAppStatePrefix(res, uid) : res;
+    },
+    remove: async (table, query) => {
+      return rootDb.remove(table, withUserFilter(table, query));
+    }
+  };
+}
+
+function createUserScopedRedis(rootRedis, userId) {
+  const ns = `u:${userId}:`;
+  return {
+    health: () => rootRedis.health(),
+    rateLimit: (key, limit, windowSec) => rootRedis.rateLimit(key, limit, windowSec),
+    getJson: (key) => rootRedis.getJson(`${ns}${key}`),
+    setJson: (key, value, ttlSec) => rootRedis.setJson(`${ns}${key}`, value, ttlSec),
+    del: (key) => rootRedis.del(`${ns}${key}`),
+    acquireLock: (key, ttlSec = 15) => rootRedis.acquireLock(`${ns}${key}`, ttlSec),
+    releaseLock: (key, token) => rootRedis.releaseLock(`${ns}${key}`, token),
+    invalidateAnalyticsCache: async () => {
+      await Promise.all([
+        rootRedis.del(`${ns}analytics:bootstrap`),
+        rootRedis.del(`${ns}analytics:twin`),
+        rootRedis.del(`${ns}analytics:weekly`)
+      ]).catch(() => {});
+    }
+  };
+}
+
+function extractAuthToken(req) {
+  const headerToken = req.headers?.['x-arix-token'];
+  if (typeof headerToken === 'string' && headerToken.trim()) return headerToken.trim();
+  const authHeader = req.headers?.authorization || req.headers?.Authorization;
+  if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  return '';
+}
+
+function isValidEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
+}
+
+export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defaultRedis, runAnalystQuery = defaultRunAnalyst } = {}) {
+  function createUserContext(userId, userEmail = '', defaultName = 'CLAT 2028 Aspirant') {
+    const db = createUserScopedDb(rootDb, userId);
+    const redis = createUserScopedRedis(rootRedis, userId);
+
   async function getPrimaryProfile() {
     const rows = await db.select('profile', 'order=created_at.asc&limit=1');
     if (rows.length) return rows[0];
     const created = await db.insert('profile', {
-      aspirant_name: 'CLAT 2028 Aspirant',
+      aspirant_name: cleanText(defaultName || 'CLAT 2028 Aspirant', 100),
       target_exam: 'CLAT UG 2028',
       target_nlu: 'GNLU — B.Sc. LL.B. (All-India General)',
       target_score: 110,
@@ -134,8 +278,8 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
       ? `tx:${activityType}:${referenceId}`
       : `profile:${profile.id}`;
 
-    const locked = await redis.acquireLock(lockKey, 8);
-    if (!locked) {
+    const lockToken = await redis.acquireLock(lockKey, 15);
+    if (!lockToken) {
       return {
         xp_awarded: 0,
         shards_awarded: 0,
@@ -193,23 +337,67 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
       const newLevel = computeLevelFromXp(newXp);
 
       if (grantedXp > 0 || grantedShards > 0) {
-        await db.insert('xp_transactions', {
-          tx_date: today,
-          activity_type: activityType,
-          xp_amount: grantedXp,
-          shards_amount: grantedShards,
-          reference_id: referenceId ? String(referenceId) : null,
-          note: capApplied ? `${note} (daily cap applied)` : note
-        });
-        await db.update('profile', `id=eq.${freshProfile.id}`, {
-          xp: newXp,
-          level: newLevel.level,
-          arix_shards: newShards,
-          updated_at: new Date().toISOString()
-        });
-        profile.xp = newXp;
-        profile.level = newLevel.level;
-        profile.arix_shards = newShards;
+        const finalNote = capApplied ? `${note} (daily cap applied)` : note;
+        let rpcHandled = false;
+        try {
+          const rpcRes = await db.rpc('arix_credit_ledger', {
+            p_user_id: userId,
+            p_tx_date: today,
+            p_activity_type: activityType,
+            p_xp_amount: grantedXp,
+            p_shards_amount: grantedShards,
+            p_mastery_points: 0,
+            p_reference_id: referenceId ? String(referenceId) : null,
+            p_note: finalNote
+          });
+          if (rpcRes && typeof rpcRes === 'object') {
+            rpcHandled = true;
+            if (rpcRes.duplicate) {
+              return {
+                xp_awarded: 0,
+                shards_awarded: 0,
+                duplicate_blocked: true,
+                daily_cap_applied: false,
+                leveled_up: false,
+                old_level: oldLevel,
+                new_level: oldLevel
+              };
+            }
+            const updatedXp = Number(rpcRes.xp ?? newXp);
+            const updatedShards = Number(rpcRes.arix_shards ?? newShards);
+            const updatedLevel = computeLevelFromXp(updatedXp);
+            if (updatedLevel.level !== freshProfile.level) {
+              await db.update('profile', `id=eq.${freshProfile.id}`, {
+                level: updatedLevel.level,
+                updated_at: new Date().toISOString()
+              }).catch(() => {});
+            }
+            profile.xp = updatedXp;
+            profile.level = updatedLevel.level;
+            profile.arix_shards = updatedShards;
+          }
+        } catch {
+          // Fallback to transactional-safe direct writes if RPC not available (e.g., unit test mock)
+        }
+        if (!rpcHandled) {
+          await db.insert('xp_transactions', {
+            tx_date: today,
+            activity_type: activityType,
+            xp_amount: grantedXp,
+            shards_amount: grantedShards,
+            reference_id: referenceId ? String(referenceId) : null,
+            note: finalNote
+          });
+          await db.update('profile', `id=eq.${freshProfile.id}`, {
+            xp: newXp,
+            level: newLevel.level,
+            arix_shards: newShards,
+            updated_at: new Date().toISOString()
+          });
+          profile.xp = newXp;
+          profile.level = newLevel.level;
+          profile.arix_shards = newShards;
+        }
       }
 
       return {
@@ -222,7 +410,7 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
         new_level: newLevel
       };
     } finally {
-      await redis.releaseLock(lockKey);
+      await redis.releaseLock(lockKey, lockToken);
     }
   }
 
@@ -376,7 +564,7 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
     ]);
 
     const claimedMissions = (claimedRows || []).map((r) => r.state_key);
-    const confidence = computeEvidenceConfidence({ dailyLogs, mocks, errorLogs });
+    const confidence = computeEvidenceConfidence({ dailyLogs, mocks, mockResults, errorLogs });
     const consistency = computeConsistency({ dailyLogs, profile });
     const dimensions = computePerformanceDimensions({
       dailyLogs,
@@ -469,7 +657,8 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
     }));
 
     const safeProfile = { ...profile };
-    const pinProtected = Boolean(safeProfile.pin_hash || CONFIG.security.envVaultPin);
+    const pinProtected = Boolean(safeProfile.pin_hash);
+    safeProfile.account_email = userEmail || '';
     delete safeProfile.pin_hash;
     safeProfile.pin_protected = pinProtected;
     safeProfile.visual_mode =
@@ -514,18 +703,16 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
     return state;
   }
 
-  async function checkVaultAuth(req) {
-    const profile = await getPrimaryProfile();
-    const activePinHash = CONFIG.security.envVaultPin
-      ? hashPin(CONFIG.security.envVaultPin)
-      : profile.pin_hash || '';
-    if (!activePinHash) return { authorized: true, pinRequired: false, profile };
-
-    const token = req.headers?.['x-arix-token'] || '';
-    if (verifySessionToken(token, activePinHash)) {
-      return { authorized: true, pinRequired: true, profile };
-    }
-    return { authorized: false, pinRequired: true, profile };
+    return {
+      db,
+      redis,
+      getPrimaryProfile,
+      getActiveBlueprint,
+      awardXpAndShards,
+      recomputeDailyLog,
+      logAudit,
+      buildFullState
+    };
   }
 
   return async function handler(req, res) {
@@ -543,14 +730,11 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
 
       // Public health check (zero secrets exposed)
       if (pathname === '/api/health' && method === 'GET') {
-        const [supa, red] = await Promise.all([db.health(), redis.health()]);
+        const [supa, red] = await Promise.all([rootDb.health(), rootRedis.health()]);
         return sendJson(res, 200, {
           ok: supa.ok,
-          service: 'ArixCLAT Personal Performance Intelligence V6',
-          security_hardening: {
-            dedicated_session_secret: CONFIG.security.hasDedicatedSessionSecret,
-            env_vault_pin_enabled: Boolean(CONFIG.security.envVaultPin)
-          },
+          service: 'ArixCLAT Personal Performance Intelligence V7',
+          auth_mode: 'multi_user_email_password',
           supabase: supa.ok ? 'connected' : 'error',
           schema_initialized: supa.initialized,
           redis: red.ok ? 'connected' : 'fallback-in-memory',
@@ -559,38 +743,113 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
         });
       }
 
-      // Vault PIN verification endpoint — RATE LIMITED BEFORE PIN CHECK!
-      if (pathname === '/api/auth/verify' && method === 'POST') {
-        const authRl = await redis.rateLimit(`${ip}:auth`, CONFIG.limits.authRateLimitPerMinute, 60);
+      // Multi-User Email + Password Sign Up (Instant, zero email verification required)
+      if (pathname === '/api/auth/signup' && method === 'POST') {
+        const authRl = await rootRedis.rateLimit(`${ip}:auth`, CONFIG.limits.authRateLimitPerMinute, 60);
         if (!authRl.allowed) {
-          return sendJson(res, 429, { error: 'Too many PIN attempts. Please wait 60 seconds before trying again.' });
+          return sendJson(res, 429, { error: 'Too many authentication attempts. Please wait 60 seconds.' });
         }
         const body = await parseBody(req);
-        const profile = await getPrimaryProfile();
-        const expectedHash = CONFIG.security.envVaultPin
-          ? hashPin(CONFIG.security.envVaultPin)
-          : profile.pin_hash || '';
-        if (!expectedHash) {
-          return sendJson(res, 200, { authorized: true, pin_required: false });
+        const email = cleanText(body.email, 160).toLowerCase();
+        const password = String(body.password || '');
+        const aspirantName = cleanText(body.aspirant_name || body.name || 'CLAT 2028 Aspirant', 100) || 'CLAT 2028 Aspirant';
+
+        if (!isValidEmail(email)) {
+          return sendJson(res, 400, { error: 'Please enter a valid email address.' });
         }
-        const providedHash = hashPin(cleanText(body.pin, 32));
-        if (providedHash !== expectedHash) {
-          return sendJson(res, 401, { error: 'Incorrect Vault PIN.' });
+        if (password.length < 6 || password.length > 128) {
+          return sendJson(res, 400, { error: 'Password must be between 6 and 128 characters.' });
         }
-        return sendJson(res, 200, {
+
+        const existing = await rootDb.select('users', `email=eq.${encodeURIComponent(email)}&limit=1`);
+        if (existing.length > 0) {
+          return sendJson(res, 409, { error: 'An account with this email already exists. Please sign in.' });
+        }
+
+        const created = await rootDb.insert('users', {
+          email,
+          password_hash: hashPassword(password),
+          aspirant_name: aspirantName
+        });
+        const user = Array.isArray(created) ? created[0] : created;
+        const userCtx = createUserContext(user.id, user.email, aspirantName);
+        await userCtx.getPrimaryProfile();
+        await userCtx.getActiveBlueprint();
+
+        return sendJson(res, 201, {
           authorized: true,
-          token: signSessionToken(expectedHash)
+          token: signUserToken(user.id, user.email),
+          user: { id: user.id, email: user.email, aspirant_name: user.aspirant_name }
         });
       }
 
-      // Check Vault PIN gate for all other API routes
-      const auth = await checkVaultAuth(req);
-      if (!auth.authorized) {
-        return sendJson(res, 401, {
-          error: 'Vault PIN required',
-          pin_required: true
+      // Multi-User Email + Password Sign In
+      if (pathname === '/api/auth/login' && method === 'POST') {
+        const authRl = await rootRedis.rateLimit(`${ip}:auth`, CONFIG.limits.authRateLimitPerMinute, 60);
+        if (!authRl.allowed) {
+          return sendJson(res, 429, { error: 'Too many login attempts. Please wait 60 seconds.' });
+        }
+        const body = await parseBody(req);
+        const email = cleanText(body.email, 160).toLowerCase();
+        const password = String(body.password || '');
+
+        if (!isValidEmail(email) || !password) {
+          return sendJson(res, 400, { error: 'Enter both your email and password.' });
+        }
+
+        const rows = await rootDb.select('users', `email=eq.${encodeURIComponent(email)}&limit=1`);
+        const user = rows[0];
+        if (!user || !verifyPassword(password, user.password_hash)) {
+          return sendJson(res, 401, { error: 'Invalid email or password.' });
+        }
+
+        return sendJson(res, 200, {
+          authorized: true,
+          token: signUserToken(user.id, user.email),
+          user: { id: user.id, email: user.email, aspirant_name: user.aspirant_name }
         });
       }
+
+      // Authenticate bearer/header session token for all protected routes
+      const rawToken = extractAuthToken(req);
+      const tokenData = verifyUserToken(rawToken);
+      if (!tokenData) {
+        return sendJson(res, 401, {
+          error: 'Please sign in to access your ArixCLAT workspace.',
+          auth_required: true
+        });
+      }
+
+      const userRows = await rootDb.select('users', `id=eq.${encodeURIComponent(tokenData.userId)}&limit=1`);
+      const currentUser = userRows[0];
+      if (!currentUser) {
+        return sendJson(res, 401, {
+          error: 'Session expired. Please sign in again.',
+          auth_required: true
+        });
+      }
+
+      if (pathname === '/api/auth/me' && method === 'GET') {
+        return sendJson(res, 200, {
+          authorized: true,
+          user: { id: currentUser.id, email: currentUser.email, aspirant_name: currentUser.aspirant_name }
+        });
+      }
+
+      // Strictly isolate every DB query, Redis cache key, and lock to currentUser.id!
+      const {
+        db,
+        redis,
+        getPrimaryProfile,
+        getActiveBlueprint,
+        awardXpAndShards,
+        recomputeDailyLog,
+        logAudit,
+        buildFullState
+      } = createUserContext(currentUser.id, currentUser.email, currentUser.aspirant_name);
+
+      const primaryProfile = await getPrimaryProfile();
+      const auth = { authorized: true, userId: currentUser.id, email: currentUser.email, profile: primaryProfile };
       const tz = auth.profile?.timezone || 'Asia/Kolkata';
 
       // Rate limit writes & AI calls (with in-memory fallback when Redis is unavailable)
@@ -638,10 +897,18 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
           });
         }
 
-        const { force_duplicate, ...insertPayload } = d;
+        const { force_duplicate, confirm_duplicate, ...insertPayload } = d;
         const inserted = await db.insert('study_sessions', insertPayload);
         const sessionRow = Array.isArray(inserted) ? inserted[0] : inserted;
         const dailyRow = await recomputeDailyLog(d.log_date);
+        if (integrity.duplicateOverrideUsed || confirm_duplicate || force_duplicate) {
+          await logAudit(
+            'study_session',
+            sessionRow?.id,
+            'confirm_duplicate',
+            `User confirmed duplicate session override (${d.total_questions} Qs, ${d.session_label}) on ${d.log_date}`
+          );
+        }
 
         const xpRes = await awardXpAndShards({
           profile: auth.profile,
@@ -1036,13 +1303,14 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
 
         if (rewardMastery > 0) {
           try {
+            const todayDate = getLocalIsoDate(tz);
             await db.insert(
               'mastery_records',
               {
-                category: activityType,
-                points: rewardMastery,
+                recorded_date: todayDate,
+                mastery_points: rewardMastery,
                 reference_id: claimKey,
-                evidence: `Claimed ${quest ? quest.title : boss.name} (${weekKey})`
+                evidence_summary: `Claimed ${quest ? quest.title : boss.name} (${weekKey})`
               },
               { returning: false }
             );
@@ -1198,41 +1466,77 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
         const item = REWARD_VAULT_CATALOG.find((r) => r.code === code);
         if (!item) return sendJson(res, 404, { error: 'Reward item not found.' });
 
-        const lockOk = await redis.acquireLock(`reward_claim:${code}`, 8);
-        if (!lockOk) return sendJson(res, 409, { error: 'Claim already in progress. Please wait.' });
+        const rewardLockToken = await redis.acquireLock(`reward_claim:${code}`, 15);
+        if (!rewardLockToken) return sendJson(res, 409, { error: 'Claim already in progress. Please wait.' });
         try {
-          const existing = await db.select('rewards', `reward_code=eq.${encodeURIComponent(code)}&limit=1`);
-          if (existing.length) return sendJson(res, 200, { already_unlocked: true, reward: existing[0] });
-
-          const freshProf = (await db.select('profile', `id=eq.${auth.profile.id}&limit=1`))[0] || auth.profile;
-          const currentShards = Number(freshProf.arix_shards || 0);
-          if (currentShards < item.cost_shards) {
-            return sendJson(res, 400, {
-              error: `Need ${item.cost_shards} Arix Shards (you have ${currentShards}).`
-            });
-          }
-
-          const inserted = await db.insert('rewards', {
-            reward_code: item.code,
-            name: item.name,
-            reward_type: item.type,
-            rarity: item.rarity,
-            equipped: false
-          });
+          let rpcHandled = false;
           try {
-            await db.update('profile', `id=eq.${freshProf.id}`, {
-              arix_shards: currentShards - item.cost_shards,
-              updated_at: new Date().toISOString()
+            const rpcRes = await db.rpc('arix_claim_reward', {
+              p_user_id: auth.userId,
+              p_reward_code: item.code,
+              p_name: item.name,
+              p_reward_type: item.type,
+              p_rarity: item.rarity,
+              p_cost_shards: item.cost_shards
             });
-          } catch (deductErr) {
-            await db.remove('rewards', `reward_code=eq.${encodeURIComponent(item.code)}`).catch(() => {});
-            throw deductErr;
+            if (rpcRes && typeof rpcRes === 'object') {
+              rpcHandled = true;
+              if (rpcRes.ok === false) {
+                if (rpcRes.status === 409) {
+                  const existing = await db.select('rewards', `reward_code=eq.${encodeURIComponent(code)}&limit=1`);
+                  return sendJson(res, 200, { already_unlocked: true, reward: existing[0] || { reward_code: code } });
+                }
+                return sendJson(res, rpcRes.status || 400, { error: rpcRes.error || 'Could not claim reward.' });
+              }
+              await logAudit('reward', item.code, 'claim', `Unlocked ${item.name} for ${item.cost_shards} Arix Shards`);
+              await redis.invalidateAnalyticsCache();
+              const unlockedRow = (await db.select('rewards', `reward_code=eq.${encodeURIComponent(code)}&limit=1`))[0] || {
+                reward_code: item.code,
+                name: item.name,
+                reward_type: item.type,
+                rarity: item.rarity,
+                equipped: false
+              };
+              return sendJson(res, 201, { reward: unlockedRow, remaining_shards: rpcRes.remaining_shards });
+            }
+          } catch {
+            // Fallback to direct safe claim if RPC unavailable
           }
-          await logAudit('reward', item.code, 'claim', `Unlocked ${item.name} for ${item.cost_shards} Arix Shards`);
-          await redis.invalidateAnalyticsCache();
-          return sendJson(res, 201, { reward: Array.isArray(inserted) ? inserted[0] : inserted });
+
+          if (!rpcHandled) {
+            const existing = await db.select('rewards', `reward_code=eq.${encodeURIComponent(code)}&limit=1`);
+            if (existing.length) return sendJson(res, 200, { already_unlocked: true, reward: existing[0] });
+
+            const freshProf = (await db.select('profile', `id=eq.${auth.profile.id}&limit=1`))[0] || auth.profile;
+            const currentShards = Number(freshProf.arix_shards || 0);
+            if (currentShards < item.cost_shards) {
+              return sendJson(res, 400, {
+                error: `Need ${item.cost_shards} Arix Shards (you have ${currentShards}).`
+              });
+            }
+
+            const inserted = await db.insert('rewards', {
+              reward_code: item.code,
+              name: item.name,
+              reward_type: item.type,
+              rarity: item.rarity,
+              equipped: false
+            });
+            try {
+              await db.update('profile', `id=eq.${freshProf.id}`, {
+                arix_shards: currentShards - item.cost_shards,
+                updated_at: new Date().toISOString()
+              });
+            } catch (deductErr) {
+              await db.remove('rewards', `reward_code=eq.${encodeURIComponent(item.code)}`).catch(() => {});
+              throw deductErr;
+            }
+            await logAudit('reward', item.code, 'claim', `Unlocked ${item.name} for ${item.cost_shards} Arix Shards`);
+            await redis.invalidateAnalyticsCache();
+            return sendJson(res, 201, { reward: Array.isArray(inserted) ? inserted[0] : inserted });
+          }
         } finally {
-          await redis.releaseLock(`reward_claim:${code}`);
+          await redis.releaseLock(`reward_claim:${code}`, rewardLockToken);
         }
       }
 
@@ -1373,9 +1677,9 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
 
         return sendJson(res, 200, {
           exported_at: new Date().toISOString(),
-          version: 'arixclat-6.0',
+          version: 'arixclat-7.0',
           data: {
-            backup_version: '6.0',
+            backup_version: '7.0',
             backup_id: `bk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
             profile: safeProf,
             blueprint,
@@ -1383,6 +1687,7 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
             sessions,
             section_performance: sectionPerformance,
             mocks: mocksFull,
+            mock_results: mockResults,
             error_logs: errorLogs,
             goals,
             missions,
@@ -1402,42 +1707,76 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
         const body = await parseBody(req);
         const data = body.data && typeof body.data === 'object' ? body.data : body;
         const backupId = cleanText(data.backup_id || body.backup_id, 80);
+        const effectiveDeadlineMs = Number.isFinite(Number(body._test_deadline_ms))
+          ? Date.now() + Number(body._test_deadline_ms)
+          : requestDeadlineMs;
 
+        let prevReceipt = null;
         if (backupId) {
           const existingReceipt = await db
             .select('app_state_store', `namespace=eq.restore_receipts&state_key=eq.${encodeURIComponent(backupId)}&limit=1`)
             .catch(() => []);
-          if (existingReceipt.length > 0 && !body.force_reimport) {
-            return sendJson(res, 200, {
-              already_restored: true,
-              backup_id: backupId,
-              ...(existingReceipt[0].data || {})
-            });
+          if (existingReceipt.length > 0) {
+            const receiptData = existingReceipt[0].data || {};
+            if (receiptData.status === 'completed' && !body.force_reimport) {
+              return sendJson(res, 200, {
+                already_restored: true,
+                status: 'completed',
+                backup_id: backupId,
+                ...(receiptData.counts || receiptData)
+              });
+            }
+            if (receiptData.status === 'partial' && !body.force_reimport) {
+              prevReceipt = receiptData;
+            }
           }
         }
 
         const bp = await getActiveBlueprint();
         const allowedSecs = (bp.sections || []).map((s) => s.key);
+        const todayDate = getLocalIsoDate(tz);
+        const completedSteps = new Set(Array.isArray(prevReceipt?.completedSteps) ? prevReceipt.completedSteps : []);
+        const cursor = {
+          sessions: Number(prevReceipt?.cursor?.sessions || 0),
+          mocks: Number(prevReceipt?.cursor?.mocks || 0),
+          errors: Number(prevReceipt?.cursor?.errors || 0),
+          error_occurrences: Number(prevReceipt?.cursor?.error_occurrences || 0)
+        };
+        const mockIdMap = new Map(Object.entries(prevReceipt?.mockIdMap || {}));
+        const errorIdMap = new Map(Object.entries(prevReceipt?.errorIdMap || {}));
+
         const counts = {
-          backup_version: data.backup_version || '6.0',
-          profile_restored: false,
-          blueprint_restored: false,
-          imported_sessions: 0,
-          imported_mocks: 0,
-          imported_errors: 0,
-          imported_goals: 0,
-          imported_rewards: 0,
-          imported_missions: 0,
-          imported_xp_transactions: 0,
-          imported_mastery_records: 0,
-          imported_weekly_claims: 0,
-          imported_reports: 0,
-          imported_audit_records: 0,
+          backup_version: data.backup_version || '7.0',
+          status: 'completed',
+          resumed_from_partial: Boolean(prevReceipt),
+          profile_restored: Boolean(prevReceipt?.counts?.profile_restored),
+          blueprint_restored: Boolean(prevReceipt?.counts?.blueprint_restored),
+          imported_sessions: Number(prevReceipt?.counts?.imported_sessions || 0),
+          imported_mocks: Number(prevReceipt?.counts?.imported_mocks || 0),
+          imported_errors: Number(prevReceipt?.counts?.imported_errors || 0),
+          imported_error_occurrences: Number(prevReceipt?.counts?.imported_error_occurrences || 0),
+          imported_goals: Number(prevReceipt?.counts?.imported_goals || 0),
+          imported_rewards: Number(prevReceipt?.counts?.imported_rewards || 0),
+          imported_missions: Number(prevReceipt?.counts?.imported_missions || 0),
+          imported_xp_transactions: Number(prevReceipt?.counts?.imported_xp_transactions || 0),
+          imported_mastery_records: Number(prevReceipt?.counts?.imported_mastery_records || 0),
+          imported_weekly_claims: Number(prevReceipt?.counts?.imported_weekly_claims || 0),
+          imported_reports: Number(prevReceipt?.counts?.imported_reports || 0),
+          imported_audit_records: Number(prevReceipt?.counts?.imported_audit_records || 0),
           partial_deadline_reached: false
         };
 
-        // 1. Full Profile Restoration (including currencies, themes, avatars, titles, showcase & preferences)
-        if (data.profile && typeof data.profile === 'object') {
+        const checkDeadline = (bufferMs = 900) => {
+          if (Date.now() > effectiveDeadlineMs - bufferMs) {
+            counts.partial_deadline_reached = true;
+            counts.status = 'partial';
+            return true;
+          }
+          return false;
+        };
+
+        // 1. Full Profile Restoration
+        if (!completedSteps.has('profile') && data.profile && typeof data.profile === 'object') {
           const p = data.profile;
           const mergedMeta = {
             ...(auth.profile.metadata || {}),
@@ -1463,11 +1802,12 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
             updated_at: new Date().toISOString()
           });
           counts.profile_restored = true;
+          completedSteps.add('profile');
         }
 
         // 2. Blueprint Restoration
         let activeBpForRestore = bp;
-        if (data.blueprint && Array.isArray(data.blueprint.sections) && data.blueprint.sections.length) {
+        if (!completedSteps.has('blueprint') && data.blueprint && Array.isArray(data.blueprint.sections) && data.blueprint.sections.length) {
           const cleaned = data.blueprint.sections.map((s) => ({
             key: cleanText(s.key, 32).toLowerCase(),
             label: cleanText(s.label, 80),
@@ -1485,34 +1825,39 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
           });
           activeBpForRestore = Array.isArray(updatedBp) ? updatedBp[0] || bp : bp;
           counts.blueprint_restored = true;
+          completedSteps.add('blueprint');
         }
 
-        // 3. Bulk Sessions Restoration
+        // 3. Resumable Bulk Sessions Restoration
         const touchedDates = new Set();
-        if (Array.isArray(data.sessions) && data.sessions.length) {
+        if (!completedSteps.has('sessions') && Array.isArray(data.sessions) && data.sessions.length) {
           const validSessions = [];
           for (const s of data.sessions.slice(0, 2000)) {
-            const check = validateSessionInput({ ...s, force_duplicate: true }, tz, allowedSecs);
+            const check = validateSessionInput({ ...s, confirm_duplicate: true }, tz, allowedSecs);
             if (check.valid) {
-              const { force_duplicate, ...payload } = check.data;
+              const { force_duplicate, confirm_duplicate, ...payload } = check.data;
               validSessions.push(payload);
-              touchedDates.add(payload.log_date);
             }
           }
-          for (let i = 0; i < validSessions.length; i += 200) {
-            if (Date.now() > requestDeadlineMs - 1200) { counts.partial_deadline_reached = true; break; }
+          let finishedSessions = true;
+          for (let i = cursor.sessions; i < validSessions.length; i += 200) {
+            if (checkDeadline(1200)) { finishedSessions = false; break; }
             const chunk = validSessions.slice(i, i + 200);
             await db.insert('study_sessions', chunk, { returning: false });
+            chunk.forEach((c) => touchedDates.add(c.log_date));
             counts.imported_sessions += chunk.length;
+            cursor.sessions = i + chunk.length;
           }
           for (const dt of touchedDates) {
-            if (Date.now() > requestDeadlineMs - 1000) { counts.partial_deadline_reached = true; break; }
+            if (checkDeadline(1000)) { finishedSessions = false; break; }
             await recomputeDailyLog(dt);
           }
+          if (finishedSessions) completedSteps.add('sessions');
+        } else if (!Array.isArray(data.sessions) || !data.sessions.length) {
+          completedSteps.add('sessions');
         }
 
-        // 4. Mocks + Mock Results Restoration with FK-Safe mockIdMap!
-        const mockIdMap = new Map();
+        // 4. Resumable Mocks + Mock Results Restoration with FK-Safe mockIdMap
         const mockResultsByOldId = new Map();
         for (const mr of Array.isArray(data.mock_results) ? data.mock_results : []) {
           if (!mr.mock_id) continue;
@@ -1520,22 +1865,25 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
           mockResultsByOldId.get(mr.mock_id).push(mr);
         }
 
-        if (Array.isArray(data.mocks) && data.mocks.length) {
-          for (const m of data.mocks.slice(0, 500)) {
-            if (Date.now() > requestDeadlineMs - 1000) { counts.partial_deadline_reached = true; break; }
+        if (!counts.partial_deadline_reached && !completedSteps.has('mocks') && Array.isArray(data.mocks) && data.mocks.length) {
+          const mockList = data.mocks.slice(0, 500);
+          let finishedMocks = true;
+          for (let i = cursor.mocks; i < mockList.length; i++) {
+            if (checkDeadline(1000)) { finishedMocks = false; break; }
+            const m = mockList[i];
             const attachedSections = Array.isArray(m.sections) && m.sections.length
               ? m.sections
               : mockResultsByOldId.get(m.id) || [];
             const check = validateMockInput(
-              { ...m, sections: attachedSections, force_duplicate: true },
+              { ...m, sections: attachedSections },
               tz,
               { blueprint: activeBpForRestore, allowPreCompletedAutopsy: true }
             );
             if (check.valid) {
-              const { sections, force_duplicate, ...mockPayload } = check.data;
+              const { sections, force_duplicate, confirm_duplicate, ...mockPayload } = check.data;
               const inserted = await db.insert('mocks', mockPayload);
               const mockRow = Array.isArray(inserted) ? inserted[0] : inserted;
-              if (m.id && mockRow?.id) mockIdMap.set(m.id, mockRow.id);
+              if (m.id && mockRow?.id) mockIdMap.set(String(m.id), String(mockRow.id));
               if (sections.length && mockRow?.id) {
                 await db.insert(
                   'mock_results',
@@ -1545,162 +1893,201 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
               }
               counts.imported_mocks++;
             }
+            cursor.mocks = i + 1;
           }
+          if (finishedMocks) completedSteps.add('mocks');
+        } else if (!Array.isArray(data.mocks) || !data.mocks.length) {
+          completedSteps.add('mocks');
         }
 
-        // 5. Bulk Error Logs Restoration with FK-Safe mock_id remapping!
-        if (Array.isArray(data.error_logs) && data.error_logs.length) {
-          const validErrors = [];
-          for (const e of data.error_logs.slice(0, 2000)) {
-            const remappedMockId = e.mock_id ? mockIdMap.get(e.mock_id) || null : null;
+        // 5. Resumable Error Logs + Error Occurrences Restoration with FK-Safe mockIdMap & errorIdMap
+        if (!counts.partial_deadline_reached && !completedSteps.has('errors') && Array.isArray(data.error_logs) && data.error_logs.length) {
+          const errList = data.error_logs.slice(0, 2000);
+          let finishedErrors = true;
+          for (let i = cursor.errors; i < errList.length; i++) {
+            if (checkDeadline(900)) { finishedErrors = false; break; }
+            const e = errList[i];
+            const remappedMockId = e.mock_id ? mockIdMap.get(String(e.mock_id)) || null : null;
             const check = validateErrorInput(
               { ...e, mock_id: remappedMockId },
               tz,
               allowedSecs,
               { allowStatus: true }
             );
-            if (check.valid) validErrors.push(check.data);
+            if (check.valid) {
+              const inserted = await db.insert('error_logs', check.data);
+              const errRow = Array.isArray(inserted) ? inserted[0] : inserted;
+              if (e.id && errRow?.id) errorIdMap.set(String(e.id), String(errRow.id));
+              counts.imported_errors++;
+            }
+            cursor.errors = i + 1;
           }
-          for (let i = 0; i < validErrors.length; i += 200) {
-            if (Date.now() > requestDeadlineMs - 900) { counts.partial_deadline_reached = true; break; }
-            const chunk = validErrors.slice(i, i + 200);
-            await db.insert('error_logs', chunk, { returning: false });
-            counts.imported_errors += chunk.length;
+          if (finishedErrors) completedSteps.add('errors');
+        } else if (!Array.isArray(data.error_logs) || !data.error_logs.length) {
+          completedSteps.add('errors');
+        }
+
+        if (!counts.partial_deadline_reached && !completedSteps.has('error_occurrences') && Array.isArray(data.error_occurrences) && data.error_occurrences.length) {
+          const occList = data.error_occurrences.slice(0, 5000);
+          const validOccs = [];
+          for (const occ of occList.slice(cursor.error_occurrences)) {
+            const newErrId = occ.error_log_id ? errorIdMap.get(String(occ.error_log_id)) : null;
+            if (!newErrId) continue;
+            validOccs.push({
+              error_log_id: newErrId,
+              occurred_on: occ.occurred_on || todayDate,
+              count: clampInt(occ.count ?? 1, 1, 50),
+              source_type: cleanText(occ.source_type || 'Practice', 40)
+            });
           }
-        }
-
-        // 6. Bulk Goals, Rewards, Missions, Weekly Claims, XP Transactions, Mastery Records, Reports & Audit Records
-        if (Array.isArray(data.goals) && data.goals.length) {
-          const validGoals = data.goals
-            .slice(0, 100)
-            .map((g) => ({
-              title: cleanText(g.title, 140),
-              metric_type: cleanText(g.metric_type, 40) || 'net_score',
-              target_value: clampFloat(g.target_value ?? 100, 1, 100000),
-              current_value: clampFloat(g.current_value ?? 0, 0, 100000),
-              target_date: g.target_date || null,
-              status: ['active', 'completed', 'paused'].includes(g.status) ? g.status : 'active'
-            }))
-            .filter((g) => g.title);
-          if (validGoals.length) {
-            await db.insert('goals', validGoals, { returning: false });
-            counts.imported_goals = validGoals.length;
+          if (validOccs.length) {
+            await db.insert('error_occurrences', validOccs, { returning: false });
+            counts.imported_error_occurrences += validOccs.length;
           }
+          cursor.error_occurrences = occList.length;
+          completedSteps.add('error_occurrences');
+        } else if (!Array.isArray(data.error_occurrences) || !data.error_occurrences.length) {
+          completedSteps.add('error_occurrences');
         }
 
-        for (const r of (Array.isArray(data.unlocked_rewards) ? data.unlocked_rewards : []).slice(0, 100)) {
-          const code = cleanText(r.reward_code, 64);
-          if (!code) continue;
-          await db.upsert(
-            'rewards',
-            {
-              reward_code: code,
-              name: cleanText(r.name || code, 100),
-              reward_type: cleanText(r.reward_type || 'Trophy', 60),
-              rarity: ['Common', 'Rare', 'Epic', 'Legendary', 'Mythic'].includes(r.rarity) ? r.rarity : 'Common',
-              equipped: Boolean(r.equipped)
-            },
-            'reward_code'
-          );
-          counts.imported_rewards++;
-        }
-
-        for (const ms of (Array.isArray(data.missions) ? data.missions : []).slice(0, 100)) {
-          const mk = cleanText(ms.mission_key, 80);
-          if (!mk) continue;
-          await db.upsert(
-            'missions',
-            {
-              mission_key: mk,
-              mission_type: cleanText(ms.mission_type || 'weekly_quest', 40),
-              title: cleanText(ms.title || mk, 120),
-              domain: cleanText(ms.domain || 'Weekly Quest', 60),
-              requirement: cleanText(ms.requirement || '', 240),
-              reward_shards: clampInt(ms.reward_shards ?? 0, 0, 10000),
-              reward_mastery: clampInt(ms.reward_mastery ?? 0, 0, 10000),
-              status: cleanText(ms.status || 'completed', 30),
-              completed_at: ms.completed_at || null
-            },
-            'mission_key'
-          ).catch(() => {});
-          counts.imported_missions++;
-        }
-
-        for (const wc of (Array.isArray(data.weekly_claims) ? data.weekly_claims : []).slice(0, 300)) {
-          if (!wc?.state_key) continue;
-          await db.upsert(
-            'app_state_store',
-            {
-              namespace: 'weekly_claims',
-              state_key: cleanText(wc.state_key, 120),
-              data: wc.data || {},
-              updated_at: wc.updated_at || new Date().toISOString()
-            },
-            'namespace,state_key'
-          ).catch(() => {});
-          counts.imported_weekly_claims++;
-        }
-
-        if (Array.isArray(data.xp_transactions) && data.xp_transactions.length) {
-          const xpBatch = data.xp_transactions.slice(0, 1000).map((tx) => ({
-            activity_type: cleanText(tx.activity_type || 'restored', 60),
-            xp_delta: clampInt(tx.xp_delta ?? 0, -10000, 10000),
-            shards_delta: clampInt(tx.shards_delta ?? 0, -10000, 10000),
-            reference_id: cleanText(tx.reference_id || '', 120) || null,
-            note: cleanText(tx.note || 'Restored from backup', 240)
-          }));
-          if (xpBatch.length) {
-            await db.insert('xp_transactions', xpBatch, { returning: false }).catch(() => {});
-            counts.imported_xp_transactions = xpBatch.length;
+        // 6. Goals, Rewards, Missions, Weekly Claims, Schema-Exact XP Transactions, Schema-Exact Mastery Records, Reports & Audit Records
+        if (!counts.partial_deadline_reached && !completedSteps.has('metadata_tables')) {
+          if (Array.isArray(data.goals) && data.goals.length) {
+            const validGoals = data.goals
+              .slice(0, 100)
+              .map((g) => ({
+                title: cleanText(g.title, 140),
+                metric_type: cleanText(g.metric_type, 40) || 'net_score',
+                target_value: clampFloat(g.target_value ?? 100, 1, 100000),
+                current_value: clampFloat(g.current_value ?? 0, 0, 100000),
+                target_date: g.target_date || null,
+                status: ['active', 'completed', 'paused'].includes(g.status) ? g.status : 'active'
+              }))
+              .filter((g) => g.title);
+            if (validGoals.length) {
+              await db.insert('goals', validGoals, { returning: false });
+              counts.imported_goals = validGoals.length;
+            }
           }
-        }
 
-        if (Array.isArray(data.mastery_records) && data.mastery_records.length) {
-          const mBatch = data.mastery_records.slice(0, 500).map((mr) => ({
-            category: cleanText(mr.category || 'restored', 60),
-            points: clampInt(mr.points ?? 0, 0, 10000),
-            reference_id: cleanText(mr.reference_id || '', 120) || null,
-            evidence: cleanText(mr.evidence || 'Restored from backup', 240)
-          }));
-          if (mBatch.length) {
-            await db.insert('mastery_records', mBatch, { returning: false }).catch(() => {});
-            counts.imported_mastery_records = mBatch.length;
+          for (const r of (Array.isArray(data.unlocked_rewards) ? data.unlocked_rewards : []).slice(0, 100)) {
+            const code = cleanText(r.reward_code, 64);
+            if (!code) continue;
+            await db.upsert(
+              'rewards',
+              {
+                reward_code: code,
+                name: cleanText(r.name || code, 100),
+                reward_type: cleanText(r.reward_type || 'Trophy', 60),
+                rarity: ['Common', 'Rare', 'Epic', 'Legendary', 'Mythic'].includes(r.rarity) ? r.rarity : 'Common',
+                equipped: Boolean(r.equipped)
+              },
+              'reward_code'
+            );
+            counts.imported_rewards++;
           }
-        }
 
-        for (const wr of (Array.isArray(data.weekly_reports) ? data.weekly_reports : []).slice(0, 60)) {
-          if (!wr?.week_start) continue;
-          await db.insert('weekly_reports', {
-            week_start: wr.week_start,
-            week_end: wr.week_end || wr.week_start,
-            summary: wr.summary || {},
-            ai_briefing: cleanText(wr.ai_briefing || '', 8000)
-          }, { returning: false }).catch(() => {});
-          counts.imported_reports++;
-        }
-
-        for (const mr of (Array.isArray(data.monthly_reports) ? data.monthly_reports : []).slice(0, 30)) {
-          if (!mr?.month_key) continue;
-          await db.insert('monthly_reports', {
-            month_key: cleanText(mr.month_key, 20),
-            summary: mr.summary || {},
-            ai_debrief: cleanText(mr.ai_debrief || '', 8000)
-          }, { returning: false }).catch(() => {});
-          counts.imported_reports++;
-        }
-
-        if (Array.isArray(data.audit_records) && data.audit_records.length) {
-          const aBatch = data.audit_records.slice(0, 300).map((ar) => ({
-            entity_type: cleanText(ar.entity_type || 'system', 40),
-            entity_id: cleanText(ar.entity_id || 'restored', 80),
-            action: cleanText(ar.action || 'restored', 40),
-            summary: cleanText(ar.summary || ar.details || '', 300),
-            diff: ar.diff || {}
-          }));
-          if (aBatch.length) {
-            await db.insert('audit_records', aBatch, { returning: false }).catch(() => {});
-            counts.imported_audit_records = aBatch.length;
+          for (const ms of (Array.isArray(data.missions) ? data.missions : []).slice(0, 100)) {
+            const mk = cleanText(ms.mission_key, 80);
+            if (!mk) continue;
+            await db.upsert(
+              'missions',
+              {
+                mission_key: mk,
+                mission_type: cleanText(ms.mission_type || 'weekly_quest', 40),
+                title: cleanText(ms.title || mk, 120),
+                domain: cleanText(ms.domain || 'Weekly Quest', 60),
+                requirement: cleanText(ms.requirement || '', 240),
+                reward_shards: clampInt(ms.reward_shards ?? 0, 0, 10000),
+                reward_mastery: clampInt(ms.reward_mastery ?? 0, 0, 10000),
+                status: cleanText(ms.status || 'completed', 30),
+                completed_at: ms.completed_at || null
+              },
+              'mission_key'
+            ).catch(() => {});
+            counts.imported_missions++;
           }
+
+          for (const wc of (Array.isArray(data.weekly_claims) ? data.weekly_claims : []).slice(0, 300)) {
+            if (!wc?.state_key) continue;
+            await db.upsert(
+              'app_state_store',
+              {
+                namespace: 'weekly_claims',
+                state_key: cleanText(wc.state_key, 120),
+                data: wc.data || {},
+                updated_at: wc.updated_at || new Date().toISOString()
+              },
+              'namespace,state_key'
+            ).catch(() => {});
+            counts.imported_weekly_claims++;
+          }
+
+          // Canonical xp_transactions schema: tx_date, activity_type, xp_amount, shards_amount, reference_id, note
+          if (Array.isArray(data.xp_transactions) && data.xp_transactions.length) {
+            const xpBatch = data.xp_transactions.slice(0, 1000).map((tx) => ({
+              tx_date: tx.tx_date || todayDate,
+              activity_type: cleanText(tx.activity_type || 'restored', 60),
+              xp_amount: clampInt(tx.xp_amount ?? tx.xp_delta ?? 0, -10000, 10000),
+              shards_amount: clampInt(tx.shards_amount ?? tx.shards_delta ?? 0, -10000, 10000),
+              reference_id: cleanText(tx.reference_id || '', 120) || null,
+              note: cleanText(tx.note || 'Restored from backup', 240)
+            }));
+            if (xpBatch.length) {
+              await db.insert('xp_transactions', xpBatch, { returning: false });
+              counts.imported_xp_transactions = xpBatch.length;
+            }
+          }
+
+          // Canonical mastery_records schema: recorded_date, mastery_points, evidence_summary, reference_id
+          if (Array.isArray(data.mastery_records) && data.mastery_records.length) {
+            const mBatch = data.mastery_records.slice(0, 500).map((mr) => ({
+              recorded_date: mr.recorded_date || todayDate,
+              mastery_points: clampInt(mr.mastery_points ?? mr.points ?? 0, 0, 10000),
+              evidence_summary: cleanText(mr.evidence_summary || mr.evidence || mr.category || 'Restored from backup', 240),
+              reference_id: cleanText(mr.reference_id || '', 120) || null
+            }));
+            if (mBatch.length) {
+              await db.insert('mastery_records', mBatch, { returning: false });
+              counts.imported_mastery_records = mBatch.length;
+            }
+          }
+
+          for (const wr of (Array.isArray(data.weekly_reports) ? data.weekly_reports : []).slice(0, 60)) {
+            if (!wr?.week_start) continue;
+            await db.insert('weekly_reports', {
+              week_start: wr.week_start,
+              week_end: wr.week_end || wr.week_start,
+              summary: wr.summary || {},
+              ai_briefing: cleanText(wr.ai_briefing || '', 8000)
+            }, { returning: false }).catch(() => {});
+            counts.imported_reports++;
+          }
+
+          for (const mr of (Array.isArray(data.monthly_reports) ? data.monthly_reports : []).slice(0, 30)) {
+            if (!mr?.month_key) continue;
+            await db.insert('monthly_reports', {
+              month_key: cleanText(mr.month_key, 20),
+              summary: mr.summary || {},
+              ai_debrief: cleanText(mr.ai_debrief || '', 8000)
+            }, { returning: false }).catch(() => {});
+            counts.imported_reports++;
+          }
+
+          if (Array.isArray(data.audit_records) && data.audit_records.length) {
+            const aBatch = data.audit_records.slice(0, 300).map((ar) => ({
+              entity_type: cleanText(ar.entity_type || 'system', 40),
+              entity_id: cleanText(ar.entity_id || 'restored', 80),
+              action: cleanText(ar.action || 'restored', 40),
+              summary: cleanText(ar.summary || ar.details || '', 300),
+              diff: ar.diff || {}
+            }));
+            if (aBatch.length) {
+              await db.insert('audit_records', aBatch, { returning: false }).catch(() => {});
+              counts.imported_audit_records = aBatch.length;
+            }
+          }
+          completedSteps.add('metadata_tables');
         }
 
         if (backupId) {
@@ -1709,7 +2096,14 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
             {
               namespace: 'restore_receipts',
               state_key: backupId,
-              data: counts,
+              data: {
+                status: counts.status,
+                cursor,
+                completedSteps: [...completedSteps],
+                mockIdMap: Object.fromEntries(mockIdMap.entries()),
+                errorIdMap: Object.fromEntries(errorIdMap.entries()),
+                counts
+              },
               updated_at: new Date().toISOString()
             },
             'namespace,state_key'
@@ -1719,11 +2113,15 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
         await logAudit(
           'import',
           backupId || 'full_backup',
-          'import',
-          `Restored ${counts.imported_sessions} sessions, ${counts.imported_mocks} mocks, ${counts.imported_errors} errors, ${counts.imported_goals} goals, ${counts.imported_rewards} rewards, ${counts.imported_missions} missions`
+          counts.status === 'partial' ? 'import_partial' : 'import',
+          `Restore (${counts.status}): ${counts.imported_sessions} sessions, ${counts.imported_mocks} mocks, ${counts.imported_errors} errors, ${counts.imported_error_occurrences} occurrences`
         );
         await redis.invalidateAnalyticsCache();
-        return sendJson(res, 200, counts);
+        return sendJson(res, counts.status === 'partial' ? 202 : 200, {
+          ...counts,
+          backup_id: backupId || null,
+          resumable: counts.status === 'partial'
+        });
       }
 
       // Bug 4 Fix: Idempotent, Integrity-Checked Offline Sync with persistent client_id receipts
@@ -1760,7 +2158,7 @@ export function createHandler({ db = defaultDb, redis = defaultRedis, runAnalyst
                 failedItems.push({ client_id: clientId, error: v.errors.join(' ') });
                 continue;
               }
-              const { force_duplicate, ...p } = v.data;
+              const { force_duplicate, confirm_duplicate, ...p } = v.data;
               const existingDaySessions = await db.select('study_sessions', `log_date=eq.${p.log_date}`);
               const integrity = evaluateSessionIntegrity({
                 incoming: { ...p, force_duplicate: Boolean(force_duplicate) },

@@ -130,44 +130,51 @@ export function validateSessionInput(body, tz = 'Asia/Kolkata', allowedSections 
     for (const [k, accObj] of Object.entries(body.section_accuracy)) {
       const key = cleanText(k, 40).toLowerCase();
       if (!validSectionSet.has(key) || !accObj || typeof accObj !== 'object') continue;
-      const maxForSec = sectionCounts[key] || 500;
-      const c = clampInt(accObj.correct ?? 0, 0, maxForSec);
-      const w = clampInt(accObj.wrong ?? 0, 0, maxForSec);
-      if (sectionCounts[key] > 0 && c + w > sectionCounts[key]) {
-        errors.push(`${key}: Correct (${c}) + Wrong (${w}) exceeds logged questions (${sectionCounts[key]}).`);
-      } else if (c + w > 0) {
-        sectionAccuracy[key] = {
-          attempted: c + w,
-          correct: c,
-          wrong: w,
-          accuracy: Number(((c / (c + w)) * 100).toFixed(2))
-        };
+      const rawC = Number(accObj.correct ?? 0);
+      const rawW = Number(accObj.wrong ?? 0);
+      if (!Number.isFinite(rawC) || !Number.isFinite(rawW) || rawC < 0 || rawW < 0) {
+        errors.push(`${key}: Correct and wrong counts must be non-negative numbers.`);
+        continue;
       }
+      const c = Math.round(rawC);
+      const w = Math.round(rawW);
+      if (c + w === 0) continue;
+      const knownSecQ = Number(sectionCounts[key] || 0);
+      if (knownSecQ <= 0) {
+        errors.push(
+          `${key}: Cannot record question-level accuracy (${c} correct, ${w} wrong) when 0 known questions were logged for "${key}". Provide questions_per_set or log questions for this section.`
+        );
+        continue;
+      }
+      if (c + w > knownSecQ) {
+        errors.push(`${key}: Correct (${c}) + Wrong (${w}) exceeds logged questions (${knownSecQ}).`);
+        continue;
+      }
+      sectionAccuracy[key] = {
+        attempted: c + w,
+        correct: c,
+        wrong: w,
+        accuracy: Number(((c / (c + w)) * 100).toFixed(2))
+      };
     }
   }
 
   const durationMinutes = clampInt(body.duration_minutes ?? 0, 0, 960);
-  const accuracyMax = totalQuestions > 0 ? totalQuestions : 500;
-  let correctCount =
-    body.correct_count !== undefined && body.correct_count !== '' && body.correct_count !== null
-      ? clampInt(body.correct_count, 0, accuracyMax)
-      : null;
-  let wrongCount =
-    body.wrong_count !== undefined && body.wrong_count !== '' && body.wrong_count !== null
-      ? clampInt(body.wrong_count, 0, accuracyMax)
-      : null;
+  const hasRawCorrect = body.correct_count !== undefined && body.correct_count !== '' && body.correct_count !== null;
+  const hasRawWrong = body.wrong_count !== undefined && body.wrong_count !== '' && body.wrong_count !== null;
+  let correctCount = hasRawCorrect ? clampInt(body.correct_count, 0, 10000) : null;
+  let wrongCount = hasRawWrong ? clampInt(body.wrong_count, 0, 10000) : null;
+
+  if ((hasRawCorrect || hasRawWrong) && totalQuestions <= 0) {
+    errors.push('Cannot record question-level correct/wrong counts on a set-only session without questions_per_set.');
+  }
 
   if (correctCount === null && wrongCount === null && Object.keys(sectionAccuracy).length > 0) {
     correctCount = Object.values(sectionAccuracy).reduce((s, x) => s + x.correct, 0);
     wrongCount = Object.values(sectionAccuracy).reduce((s, x) => s + x.wrong, 0);
   }
 
-  if (
-    totalQuestions > 0 &&
-    correctCount !== null &&
-    wrongCount !== null &&
-    correctCount + wrongCount > totalQuestions
-  ) {
+  if (totalQuestions > 0 && (correctCount ?? 0) + (wrongCount ?? 0) > totalQuestions) {
     errors.push('Correct + Wrong cannot exceed total questions logged in this session.');
   }
 
@@ -203,7 +210,7 @@ export function validateSessionInput(body, tz = 'Asia/Kolkata', allowedSections 
       notes: cleanText(body.notes, 600),
       metadata,
       self_reported: true,
-      force_duplicate: Boolean(body.force_duplicate)
+      confirm_duplicate: Boolean(body.confirm_duplicate || body.force_duplicate)
     }
   };
 }
@@ -218,7 +225,11 @@ export function validateMockInput(body, tz = 'Asia/Kolkata', options = {}) {
   const name = cleanText(body.name, 140);
   if (!name) errors.push('Mock name or number is required.');
   const provider = cleanText(body.provider, 100) || 'Self / Unspecified';
-  const mockDate = isValidIsoDate(body.mock_date) ? body.mock_date : getLocalIsoDate(tz);
+  const localToday = getLocalIsoDate(tz);
+  const mockDate = isValidIsoDate(body.mock_date) ? body.mock_date : localToday;
+  if (!allowPreCompletedAutopsy && mockDate > localToday) {
+    errors.push(`Completed mock date (${mockDate}) cannot be in the future (local date: ${localToday}).`);
+  }
   const mockType = ['sectional', 'mini', 'full'].includes(body.mock_type)
     ? body.mock_type
     : 'full';
@@ -339,7 +350,7 @@ export function validateMockInput(body, tz = 'Asia/Kolkata', options = {}) {
     errors.push('Enter results for at least one active blueprint section.');
   }
 
-  // Strict full-mock completeness & blueprint total_questions verification
+  // Strict full-mock completeness, per-section blueprint distribution & marking scheme verification
   if (mockType === 'full' && !allowPreCompletedAutopsy) {
     const providedKeys = new Set(sections.map((s) => s.section_key));
     const missingKeys = [...allowedBpMap.keys()].filter((k) => !providedKeys.has(k));
@@ -348,9 +359,25 @@ export function validateMockInput(body, tz = 'Asia/Kolkata', options = {}) {
         `Full mock must include all enabled blueprint sections. Missing: ${missingKeys.join(', ')}. Log as "sectional" or "mini" if partial.`
       );
     }
+    for (const sec of sections) {
+      const bpSec = allowedBpMap.get(sec.section_key);
+      const expectedSecQ = Number(bpSec?.questions || 0);
+      if (expectedSecQ > 0 && sec.total_questions !== expectedSecQ) {
+        errors.push(
+          `Full mock section "${sec.section_key}" has ${sec.total_questions} questions, but active blueprint requires ${expectedSecQ}.`
+        );
+      }
+    }
     if (bpTotalQuestions > 0 && totalQuestions !== bpTotalQuestions) {
       errors.push(
         `Full mock total questions (${totalQuestions}) must match active blueprint total (${bpTotalQuestions}). Update your blueprint or log as "mini"/"sectional".`
+      );
+    }
+    const bpPos = Number(blueprint?.positive_mark ?? 1);
+    const bpNeg = Number(blueprint?.negative_mark ?? 0.25);
+    if (Math.abs(posMark - bpPos) > 0.001 || Math.abs(negMark - bpNeg) > 0.001) {
+      errors.push(
+        `Full mock marking scheme (+${posMark}/-${negMark}) must match active blueprint (+${bpPos}/-${bpNeg}).`
       );
     }
   }
