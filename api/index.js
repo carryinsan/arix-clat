@@ -595,7 +595,8 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       auditRecords,
       claimedRows,
       masteryRecords,
-      questionLogs
+      questionLogs,
+      aiHistoryRows
     ] = await Promise.all([
       getPrimaryProfile(),
       getActiveBlueprint(),
@@ -612,8 +613,10 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       db.select('audit_records', 'order=created_at.desc&limit=80'),
       db.select('app_state_store', 'namespace=eq.weekly_claims&limit=200').catch(() => []),
       db.select('mastery_records', 'order=created_at.desc&limit=500').catch(() => []),
-      db.select('question_logs', 'order=created_at.desc&limit=1000').catch(() => [])
+      db.select('question_logs', 'order=created_at.desc&limit=1000').catch(() => []),
+      db.select('app_state_store', 'namespace=eq.ai_analyst&state_key=eq.chat_history&limit=1').catch(() => [])
     ]);
+    const aiHistory = Array.isArray(aiHistoryRows?.[0]?.data?.items) ? aiHistoryRows[0].data.items : [];
 
     const claimedMissions = (claimedRows || []).map((r) => r.state_key);
     const confidence = computeEvidenceConfidence({ dailyLogs, mocks, mockResults, errorLogs });
@@ -736,6 +739,7 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       unlocked_rewards: unlockedRewards,
       weekly_reports: weeklyReports,
       monthly_reports: monthlyReports,
+      ai_history: aiHistory,
       audit_records: auditRecords,
       analytics: {
         confidence,
@@ -1566,12 +1570,75 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           await redis.invalidateAnalyticsCache();
         }
 
+        // Persist conversation to user-isolated AI Chat History (latest 40 items)
+        const chatEntry = {
+          id: `chat_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          mode,
+          question:
+            mode === 'weekly_briefing'
+              ? 'Weekly AI Performance Briefing'
+              : mode === 'monthly_debrief'
+                ? 'Monthly AI Performance Debrief'
+                : question,
+          analysis: aiRes.content,
+          model: aiRes.model,
+          confidence: aiRes.confidence,
+          created_at: new Date().toISOString()
+        };
+        let savedHistory = [chatEntry];
+        try {
+          const existingRows = await db.select('app_state_store', 'namespace=eq.ai_analyst&state_key=eq.chat_history&limit=1');
+          const prevItems = Array.isArray(existingRows?.[0]?.data?.items) ? existingRows[0].data.items : [];
+          savedHistory = [chatEntry, ...prevItems].slice(0, 40);
+          await db.upsert(
+            'app_state_store',
+            {
+              namespace: 'ai_analyst',
+              state_key: 'chat_history',
+              data: { items: savedHistory },
+              updated_at: new Date().toISOString()
+            },
+            'namespace,state_key'
+          );
+          await redis.invalidateAnalyticsCache();
+        } catch {
+          // Non-blocking history persistence
+        }
+
         return sendJson(res, 200, {
           analysis: aiRes.content,
           model: aiRes.model,
           confidence: aiRes.confidence,
-          reward
+          reward,
+          chat_entry: chatEntry,
+          ai_history: savedHistory
         });
+      }
+
+      // 6b. AI CHAT HISTORY (GET / DELETE single or all)
+      if (pathname === '/api/ai/history' && method === 'GET') {
+        const rows = await db.select('app_state_store', 'namespace=eq.ai_analyst&state_key=eq.chat_history&limit=1').catch(() => []);
+        const items = Array.isArray(rows?.[0]?.data?.items) ? rows[0].data.items : [];
+        return sendJson(res, 200, { items });
+      }
+
+      if ((pathname === '/api/ai/history' || pathname.startsWith('/api/ai/history/')) && method === 'DELETE') {
+        const entryId = pathname.startsWith('/api/ai/history/') ? decodeURIComponent(pathname.slice('/api/ai/history/'.length)) : '';
+        const rows = await db.select('app_state_store', 'namespace=eq.ai_analyst&state_key=eq.chat_history&limit=1').catch(() => []);
+        const prevItems = Array.isArray(rows?.[0]?.data?.items) ? rows[0].data.items : [];
+        const nextItems = entryId ? prevItems.filter((item) => String(item.id) !== entryId) : [];
+        await db.upsert(
+          'app_state_store',
+          {
+            namespace: 'ai_analyst',
+            state_key: 'chat_history',
+            data: { items: nextItems },
+            updated_at: new Date().toISOString()
+          },
+          'namespace,state_key'
+        );
+        await redis.invalidateAnalyticsCache();
+        return sendJson(res, 200, { deleted: entryId || 'all', items: nextItems });
       }
 
       // 7. GOALS
