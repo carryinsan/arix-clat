@@ -43,7 +43,7 @@ export function renderAnalyst(root, state, app) {
 
         <details style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(148,163,184,0.16);">
           <summary class="small muted" style="cursor:pointer;">
-            Groq LLM Key Status: <strong style="color:${state.profile?.has_custom_groq_key ? '#4ade80' : '#38bdf8'};">${state.profile?.has_custom_groq_key ? 'Personal Key Connected (Llama 3.3 70B)' : 'Built-In Deterministic Engine Active (Add Free Groq Key for LLM Prose)'}</strong>
+            Groq LLM Key Status: <strong style="color:${state.profile?.has_custom_groq_key ? '#4ade80' : '#38bdf8'};">${state.profile?.has_custom_groq_key ? 'Personal Key Connected (GPT-OSS 120B / 20B)' : 'Built-In Deterministic Engine Active (Add Free Groq Key for LLM Prose)'}</strong>
           </summary>
           <form id="groq-key-form" class="row" style="margin-top:10px;gap:8px;align-items:center;">
             <input type="password" id="groq-key-input" placeholder="Paste free Groq API key (gsk_...) from console.groq.com/keys" style="flex:1;" autocomplete="off" />

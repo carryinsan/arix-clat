@@ -15,8 +15,10 @@ export const CONFIG = Object.freeze({
   },
   groq: {
     apiUrl: 'https://api.groq.com/openai/v1/chat/completions',
-    primaryModel: 'llama-3.3-70b-versatile',
-    fallbackModel: 'llama-3.1-8b-instant',
+    modelsUrl: 'https://api.groq.com/openai/v1/models',
+    primaryModel: 'openai/gpt-oss-120b',
+    fallbackModel: 'openai/gpt-oss-20b',
+    extraFallbackModels: ['qwen/qwen3.8-27b'],
     keys: [
       _join('gsk_1bkEcWsoLi86obGpzv5d', 'WGdyb3FYIzzQblIo6HHOMRHWEZ4CfSKS'),
       _join('gsk_jiW39qhMMt4tZpwf1ay7', 'WGdyb3FYiHq2ltGu46XapPHDDRQdDGJx'),
