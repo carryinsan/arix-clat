@@ -136,28 +136,43 @@ export async function callOpenRouterSmart({
 
     attemptedSlots.push(candidate.index + 1);
     const controller = new AbortController();
-    const perTryMs = Math.max(4000, Math.min(22000, remaining - 400));
+    const perTryMs = Math.max(6000, Math.min(44000, remaining - 500));
     const timeout = setTimeout(() => controller.abort(), perTryMs);
 
     try {
-      const res = await fetchImpl(OPENROUTER_API_URL, {
+      const reqHeaders = {
+        Authorization: `Bearer ${candidate.key}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': 'https://arixclat.vercel.app',
+        'X-Title': 'ArixCLAT V9 Adaptive Preparation System'
+      };
+      let res = await fetchImpl(OPENROUTER_API_URL, {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${candidate.key}`,
-          'Content-Type': 'application/json',
-          'HTTP-Referer': 'https://arixclat.vercel.app',
-          'X-Title': 'ArixCLAT V9 Adaptive Preparation System'
-        },
+        headers: reqHeaders,
         body: JSON.stringify({
           model: OPENROUTER_MODEL,
           messages,
           temperature,
           max_tokens: maxTokens,
           include_reasoning: false,
-          reasoning: { effort: "low", exclude: true }
+          reasoning: { effort: 'low', exclude: true }
         }),
         signal: controller.signal
       });
+      // If upstream rejects optional reasoning fields with HTTP 400, retry cleanly with standard body
+      if (res.status === 400) {
+        res = await fetchImpl(OPENROUTER_API_URL, {
+          method: 'POST',
+          headers: reqHeaders,
+          body: JSON.stringify({
+            model: OPENROUTER_MODEL,
+            messages,
+            temperature,
+            max_tokens: maxTokens
+          }),
+          signal: controller.signal
+        });
+      }
       clearTimeout(timeout);
 
       if (!res.ok) {
@@ -190,7 +205,12 @@ export async function callOpenRouterSmart({
       }
 
       const json = await res.json();
-      const content = String(json?.choices?.[0]?.message?.content || '').trim();
+      const msgObj = json?.choices?.[0]?.message || {};
+      let content = String(msgObj.content || '').trim();
+      if (!content) {
+        const alt = String(msgObj.reasoning || msgObj.reasoning_content || '').trim();
+        if (alt) content = alt;
+      }
       if (!content) {
         lastError = 'Empty OpenRouter completion';
         continue;

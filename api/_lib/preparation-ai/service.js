@@ -51,7 +51,7 @@ export async function runPreparationAI({
         output_status: 'fallback',
         healed: false,
         fallback_used: true,
-        validation_notes: [String(orRes.reason || 'openrouter_unavailable').slice(0, 120)],
+        validation_notes: [String(orRes.error || orRes.reason || 'openrouter_unavailable').slice(0, 120)],
         latency_ms: latencyMs
       }).catch(() => {});
     }
@@ -62,11 +62,11 @@ export async function runPreparationAI({
       prompt_version: PREP_AI_PROMPT_VERSION,
       model: OPENROUTER_MODEL,
       key_slot: null,
-      reason: orRes.reason || 'OpenRouter unavailable',
+      reason: orRes.error || orRes.reason || 'OpenRouter unavailable',
       data: null,
       markdown: '',
       healed: false,
-      validation_notes: [orRes.reason || 'openrouter_unavailable'],
+      validation_notes: [orRes.error || orRes.reason || 'openrouter_unavailable'],
       latency_ms: latencyMs
     };
   }
@@ -81,7 +81,7 @@ export async function runPreparationAI({
       role_name: role,
       prompt_version: PREP_AI_PROMPT_VERSION,
       model_name: orRes.model || OPENROUTER_MODEL,
-      key_slot: orRes.key_slot ?? null,
+      key_slot: orRes.keySlot ?? orRes.key_slot ?? null,
       output_status: String(normalized?.status || (healed.ok ? 'ok' : 'healed_text')).slice(0, 48),
       healed: Boolean(healed.healed || notes.length > 0),
       fallback_used: false,
@@ -96,7 +96,7 @@ export async function runPreparationAI({
     role,
     prompt_version: PREP_AI_PROMPT_VERSION,
     model: orRes.model || OPENROUTER_MODEL,
-    key_slot: orRes.key_slot ?? null,
+    key_slot: orRes.keySlot ?? orRes.key_slot ?? null,
     data: normalized,
     markdown,
     healed: Boolean(healed.healed || notes.length > 0),

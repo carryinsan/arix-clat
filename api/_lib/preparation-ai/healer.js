@@ -470,25 +470,47 @@ export function normalizeRoleOutput(role, parsed, rawText, context = {}) {
   }
 
   if (role === 'practice_generator') {
-    const rawItems = Array.isArray(d.items) ? d.items : (Array.isArray(d.questions) ? d.questions : []);
+    const rootObj = (d.set && typeof d.set === 'object' ? d.set : null) || (d.data && typeof d.data === 'object' ? d.data : null) || d;
+    const rawPassage = String(
+      rootObj.passage || rootObj.passage_text || rootObj.reading_passage || rootObj.passage_content || rootObj.text || d.passage || d.passage_text || ''
+    ).trim();
+    const rawItems = Array.isArray(rootObj.items)
+      ? rootObj.items
+      : Array.isArray(rootObj.questions)
+        ? rootObj.questions
+        : Array.isArray(rootObj.mcqs)
+          ? rootObj.mcqs
+          : Array.isArray(d.items)
+            ? d.items
+            : Array.isArray(d.questions)
+              ? d.questions
+              : [];
     const cleanItems = [];
-    const rejected = Array.isArray(d.rejected_items) ? [...d.rejected_items] : [];
+    const rejected = Array.isArray(rootObj.rejected_items) ? [...rootObj.rejected_items] : [];
 
     for (let i = 0; i < rawItems.length; i++) {
       const q = rawItems[i];
-      if (!q || !q.question_text) continue;
-      // Heal options whether returned as [{option:'A',text:'...'}] or ['A) ...', 'B) ...'] or {A:'...',B:'...'}
+      const qText = String(q?.question_text || q?.question || q?.prompt || q?.stem || q?.text || '').trim();
+      if (!q || !qText) continue;
+      // Heal options whether returned as [{option:'A',text:'...'}] or [{key:'A',value:'...'}] or ['A) ...'] or {A:'...'} or {a:'...'}
       let opts = [];
-      if (Array.isArray(q.options)) {
-        opts = q.options.slice(0, 4).map((o, idx) => {
+      const rawOpts = q.options || q.choices || q.answers;
+      if (Array.isArray(rawOpts)) {
+        opts = rawOpts.slice(0, 4).map((o, idx) => {
           const letter = ['A', 'B', 'C', 'D'][idx];
-          if (typeof o === 'string') return { option: letter, text: o.replace(/^[A-D][).:\s]+/i, '').trim() };
-          return { option: String(o?.option || letter).toUpperCase().slice(0, 1), text: String(o?.text || o?.label || '').trim() };
+          if (typeof o === 'string') return { option: letter, text: o.replace(/^\(?[A-D]\)?[).:\s-]+/i, '').trim() };
+          const optLetter = String(o?.option || o?.key || o?.letter || letter).trim().toUpperCase().match(/[A-D]/)?.[0] || letter;
+          const optText = String(o?.text || o?.value || o?.content || o?.label || '').trim();
+          return { option: optLetter, text: optText };
         });
-      } else if (q.options && typeof q.options === 'object') {
-        opts = ['A', 'B', 'C', 'D'].filter((k) => q.options[k]).map((k) => ({ option: k, text: String(q.options[k]).trim() }));
+      } else if (rawOpts && typeof rawOpts === 'object') {
+        opts = ['A', 'B', 'C', 'D']
+          .map((k) => ({ option: k, text: String(rawOpts[k] ?? rawOpts[k.toLowerCase()] ?? rawOpts[`Option ${k}`] ?? '').trim() }))
+          .filter((o) => o.text);
       }
-      const corr = String(q.correct_option || 'A').trim().toUpperCase().slice(0, 1);
+      const rawCorr = String(q.correct_option || q.correct_answer || q.answer || q.correct || 'A').trim().toUpperCase();
+      const corrMatch = rawCorr.match(/\b([A-D])\b/) || rawCorr.match(/^([A-D])/);
+      const corr = corrMatch ? corrMatch[1] : 'A';
       if (opts.length !== 4 || !['A', 'B', 'C', 'D'].includes(corr) || opts.some((o) => !o.text)) {
         rejected.push({ temporary_id: q.temporary_id || `Q${i + 1}`, reason: 'Incomplete options or invalid answer key' });
         notes.push(`rejected_malformed_item:Q${i + 1}`);
@@ -498,29 +520,29 @@ export function normalizeRoleOutput(role, parsed, rawText, context = {}) {
       cleanItems.push({
         temporary_id: String(q.temporary_id || `Q${cleanItems.length + 1}`),
         question_number: cleanItems.length + 1,
-        question_text: String(q.question_text).trim(),
+        question_text: qText,
         options: opts,
         correct_option: corr,
-        explanation: String(q.explanation || 'Review the passage evidence for the best-supported answer.').trim(),
+        explanation: String(q.explanation || q.rationale || q.reason || 'Review the passage evidence for the best-supported answer.').trim(),
         option_analysis: Array.isArray(q.option_analysis) ? q.option_analysis.slice(0, 4) : [],
         skill_keys: validSkills.length ? validSkills : (validSkillOrNull(context.skill_key) ? [context.skill_key] : []),
-        difficulty: coerceEnum(q.difficulty, ['easy', 'standard', 'moderate', 'hard'], context.difficulty || 'standard'),
+        difficulty: coerceEnum(q.difficulty, ['easy', 'standard', 'moderate', 'hard'], context.difficulty || 'hard'),
         ready_for_student: q.ready_for_student !== false
       });
     }
 
     const normalized = {
-      status: cleanItems.length ? 'generated' : coerceEnum(d.status, ['generated', 'needs_context', 'generation_failed'], 'generation_failed'),
-      set_title: String(d.set_title || d.title || 'AI Targeted CLAT Drill').slice(0, 140),
-      theme_topic: String(d.theme_topic || d.set_title || d.title || 'General Analytical Theme').slice(0, 120),
-      word_count: String(d.passage || '').trim().split(/\s+/).filter(Boolean).length,
-      section: String(d.section || context.section || 'legal'),
-      target_skill: validSkillOrNull(d.target_skill) || validSkillOrNull(context.skill_key) || null,
-      difficulty: coerceEnum(d.difficulty, ['easy', 'standard', 'moderate', 'hard'], context.difficulty || 'standard'),
-      passage: String(d.passage || '').trim(),
+      status: cleanItems.length ? 'generated' : coerceEnum(rootObj.status || d.status, ['generated', 'needs_context', 'generation_failed'], 'generation_failed'),
+      set_title: String(rootObj.set_title || rootObj.title || d.set_title || d.title || 'Targeted CLAT Practice Passage').slice(0, 140),
+      theme_topic: String(rootObj.theme_topic || rootObj.topic || rootObj.set_title || rootObj.title || 'CLAT Analytical Passage').slice(0, 120),
+      word_count: rawPassage.split(/\s+/).filter(Boolean).length,
+      section: String(rootObj.section || d.section || context.section || 'legal'),
+      target_skill: validSkillOrNull(rootObj.target_skill || d.target_skill) || validSkillOrNull(context.skill_key) || null,
+      difficulty: coerceEnum(rootObj.difficulty || d.difficulty, ['easy', 'standard', 'moderate', 'hard'], context.difficulty || 'hard'),
+      passage: rawPassage,
       items: cleanItems,
       rejected_items: rejected,
-      generation_notes: Array.isArray(d.generation_notes) ? d.generation_notes.map(String) : []
+      generation_notes: Array.isArray(rootObj.generation_notes) ? rootObj.generation_notes.map(String) : []
     };
     return { normalized, markdown: '', notes };
   }

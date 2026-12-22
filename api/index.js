@@ -854,7 +854,7 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
         if (seg) pathname = `/api/${seg.replace(/^\/+|\/+$/g, '')}`;
       }
       const method = (req.method || 'GET').toUpperCase();
-      const requestDeadlineMs = Date.now() + 8200;
+      const requestDeadlineMs = Date.now() + 52000;
       const ip = getClientIp(req);
 
       // Public health check (zero secrets exposed)
