@@ -24,8 +24,75 @@ export function renderDashboard(root, state, app) {
   const v8t = v8qa.totals;
   const v8TopFocus = v8qa.action_focus?.[0] || null;
 
+  const plan = state.today_plan || { available_minutes: 60, tasks: [], explanation: '', next_mock_recommendation: {} };
+  const v9 = state.analytics?.v9 || {};
+  const dueRev = plan.due_revision_count ?? (state.revision_items || []).filter((r) => r.state !== 'withdrawn' && String(r.due_date || state.local_today) <= state.local_today).length;
+  const weak = v9.weakness_of_week || null;
+  const nextMock = plan.next_mock_recommendation || {};
+
   root.innerHTML = `
     <div class="stack">
+      <!-- V9 Preparation Home / Adaptive Command Centre -->
+      <div class="glass-card" id="v9-command-centre" style="border-top:4px solid #4f46e5;">
+        <div class="row-between" style="flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+          <div>
+            <div class="kpi-label text-purple">TODAY'S ADAPTIVE PREPARATION PLAN</div>
+            <h2 style="font-size:20px;">Your Next Highest-Value CLAT Actions (${plan.available_minutes || 60} min)</h2>
+            <p class="small muted">${esc(plan.explanation || 'Ranked automatically from your due revisions, evidenced weaknesses, and mock cadence.')}</p>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;">
+            ${[15, 30, 45, 60, 90, 120]
+              .map(
+                (m) =>
+                  `<button type="button" class="chip-btn" data-plan-mins="${m}" style="${
+                    Number(plan.available_minutes) === m ? 'background:#4f46e5;color:#fff;border-color:#4f46e5;' : ''
+                  }">${m}m</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="grid grid-3" style="gap:10px;margin-bottom:14px;">
+          ${(plan.tasks || [])
+            .slice(0, 3)
+            .map(
+              (t, idx) => `
+              <div class="focus-card">
+                <div class="row-between" style="margin-bottom:4px;">
+                  <span class="tiny" style="font-weight:700;color:#4338ca;">ACTION #${idx + 1}</span>
+                  <span class="badge badge-cyan tiny mono">${t.expected_minutes} min</span>
+                </div>
+                <div style="font-weight:700;font-size:14.5px;color:#0f172a;margin-bottom:4px;">${esc(t.title)}</div>
+                <p class="tiny muted" style="margin-bottom:8px;"><strong>Why:</strong> ${esc(t.reason)}</p>
+                <button type="button" class="btn btn-outline btn-sm" data-launch-task="${esc(t.task_type)}">Start Now →</button>
+              </div>`
+            )
+            .join('')}
+        </div>
+
+        <div class="grid grid-4" style="gap:10px;">
+          <div class="stepper-card" style="cursor:pointer;" data-v9-nav="revision">
+            <div class="tiny muted">DUE REVISIONS</div>
+            <div class="mono" style="font-size:20px;font-weight:800;color:${dueRev ? '#dc2626' : '#16a34a'};">${dueRev}</div>
+            <div class="tiny muted">Spaced cards due today</div>
+          </div>
+          <div class="stepper-card" style="cursor:pointer;" data-v9-nav="analytics">
+            <div class="tiny muted">WEAKNESS OF THE WEEK</div>
+            <div style="font-weight:700;font-size:14px;color:#0f172a;">${weak ? esc(weak.title) : 'Building Evidence'}</div>
+            <div class="tiny muted">${weak ? `${weak.estimate_pct}% (${weak.sample_size} Qs)` : 'Tag 8+ Qs in Practice Lab'}</div>
+          </div>
+          <div class="stepper-card" style="cursor:pointer;" data-v9-nav="mocks">
+            <div class="tiny muted">NEXT MOCK</div>
+            <div style="font-weight:700;font-size:14px;color:#0f172a;">${esc(nextMock.type || 'Baseline Mock')}</div>
+            <div class="tiny muted">${esc(nextMock.when || 'This week')}</div>
+          </div>
+          <div class="stepper-card" style="cursor:pointer;" data-v9-nav="current-affairs">
+            <div class="tiny muted">CURRENT AFFAIRS</div>
+            <div class="mono" style="font-size:20px;font-weight:800;color:#4f46e5;">${(state.current_affairs || []).length}</div>
+            <div class="tiny muted">Saved GK briefings</div>
+          </div>
+        </div>
+      </div>
       <div class="glass-card" style="background:linear-gradient(135deg,#ffffff 0%,#eef2ff 100%) !important;">
         <div class="row-between" style="flex-wrap:wrap;gap:12px;">
           <div>
@@ -280,4 +347,34 @@ export function renderDashboard(root, state, app) {
   });
   if (false) {
   }
+
+  root.querySelectorAll('[data-plan-mins]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        await apiFetch('/api/preparation/rebuild', {
+          method: 'POST',
+          body: { available_minutes: Number(btn.dataset.planMins) }
+        });
+        app.toast(`Adaptive plan resized to ${btn.dataset.planMins} minutes!`, 'gold');
+        await app.refreshState(true);
+      } catch (err) {
+        app.toast(err.message, 'error');
+      }
+    });
+  });
+
+  root.querySelectorAll('[data-v9-nav]').forEach((el) => {
+    el.addEventListener('click', () => app.navigate(el.dataset.v9Nav));
+  });
+
+  root.querySelectorAll('[data-launch-task]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const t = btn.dataset.launchTask;
+      if (t === 'revision') app.navigate('revision');
+      else if (t === 'current_affairs') app.navigate('current-affairs');
+      else if (t === 'mistake_review') app.navigate('errors');
+      else if (t === 'mock_test') app.navigate('mocks');
+      else app.navigate('practice-lab');
+    });
+  });
 }

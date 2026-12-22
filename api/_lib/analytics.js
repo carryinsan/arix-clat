@@ -921,8 +921,12 @@ export function computeV8QuestionAnalytics({
   sessions = [],
   mocks = [],
   errorLogs = [],
-  dailyLogs = []
+  dailyLogs = [],
+  blueprint = null
 }) {
+  const posMark = Number(blueprint?.positive_mark ?? 1);
+  const negMark = Number(blueprint?.negative_mark ?? 0.25);
+  const oppLoss = round2(posMark + negMark);
   const qList = Array.isArray(questionLogs) ? questionLogs : [];
   let totalCorrect = 0;
   let totalWrong = 0;
@@ -959,7 +963,7 @@ export function computeV8QuestionAnalytics({
       if (out === 'correct') bySection[sec].correct++;
       else if (out === 'wrong') {
         bySection[sec].wrong++;
-        bySection[sec].marks_lost = round2(bySection[sec].marks_lost + 1.25);
+        bySection[sec].marks_lost = round2(bySection[sec].marks_lost + oppLoss);
       } else if (out === 'skipped') bySection[sec].skipped++;
     }
 
@@ -972,7 +976,7 @@ export function computeV8QuestionAnalytics({
       const pCode = String(q.primary_error_code);
       const prev = codeMarksLost.get(pCode) || { code: pCode, label: TAXONOMY_MAP[pCode]?.label || pCode, count: 0, marks_lost: 0 };
       prev.count += 1;
-      prev.marks_lost = round2(prev.marks_lost + 1.25);
+      prev.marks_lost = round2(prev.marks_lost + oppLoss);
       codeMarksLost.set(pCode, prev);
 
       if (q.secondary_error_code) {
@@ -1010,7 +1014,7 @@ export function computeV8QuestionAnalytics({
     if (pCode) {
       const prev = codeMarksLost.get(pCode) || { code: pCode, label: TAXONOMY_MAP[pCode]?.label || pCode, count: 0, marks_lost: 0 };
       prev.count += cnt;
-      prev.marks_lost = round2(prev.marks_lost + cnt * 1.25);
+      prev.marks_lost = round2(prev.marks_lost + cnt * oppLoss);
       codeMarksLost.set(pCode, prev);
     }
     if (pCode && e.secondary_error_code) {
@@ -1032,8 +1036,8 @@ export function computeV8QuestionAnalytics({
   const totalLogged = totalCorrect + totalWrong + totalSkipped;
   const totalAttempted = totalCorrect + totalWrong;
   const questionAccuracyPct = totalAttempted > 0 ? round2((totalCorrect / totalAttempted) * 100) : null;
-  const netScoreEquivalent = round2(totalCorrect * 1.0 - totalWrong * 0.25);
-  const totalMarksLost = round2(totalWrong * 1.25);
+  const netScoreEquivalent = round2(totalCorrect * posMark - totalWrong * negMark);
+  const totalMarksLost = round2(totalWrong * oppLoss);
 
   // Skip discipline & guessing health
   const wrongShareOfMissed = totalWrong + totalSkipped > 0 ? round2((totalWrong / (totalWrong + totalSkipped)) * 100) : null;
@@ -1041,7 +1045,7 @@ export function computeV8QuestionAnalytics({
   let skipStatus = 'neutral';
   if (totalLogged >= 5) {
     if (totalWrong > totalSkipped * 3 && (questionAccuracyPct ?? 100) < 75) {
-      skipVerdict = 'You may be guessing too often on tricky questions. Skipping unsure ones saves -0.25 negative marks.';
+      skipVerdict = `You may be guessing too often on tricky questions. Skipping unsure ones saves -${negMark} negative marks.`;
       skipStatus = 'warning';
     } else if (totalSkipped > totalAttempted * 0.45) {
       skipVerdict = 'You are playing very safe and skipping many questions. Try attempting moderate-confidence questions.';

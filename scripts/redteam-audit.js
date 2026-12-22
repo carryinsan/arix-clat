@@ -295,7 +295,8 @@ console.log('\n=== ARIXCLAT V7 RED-TEAM & SCHEMA-STRICT AUDIT ===\n');
 await test('All API and frontend JS files pass node --check', async () => {
   const jsFiles = [
     'api/index.js',
-    ...fs.readdirSync(path.join(ROOT, 'api/_lib')).map((f) => `api/_lib/${f}`),
+    ...fs.readdirSync(path.join(ROOT, 'api/_lib')).filter((f) => f.endsWith('.js')).map((f) => `api/_lib/${f}`),
+    ...fs.readdirSync(path.join(ROOT, 'api/_lib/preparation-ai')).filter((f) => f.endsWith('.js')).map((f) => `api/_lib/preparation-ai/${f}`),
     ...fs.readdirSync(path.join(ROOT, 'public/js')).filter((f) => f.endsWith('.js')).map((f) => `public/js/${f}`),
     ...fs.readdirSync(path.join(ROOT, 'public/js/views')).filter((f) => f.endsWith('.js')).map((f) => `public/js/views/${f}`)
   ];
@@ -600,8 +601,8 @@ await test('Multi-User Auth, Strict Isolation, Atomic RPCs & Resumable v7.0 Back
   // User A exports v7.0 backup
   const expA = await callApi(handler, { method: 'GET', url: '/api/export', token: tokenA });
   assert.equal(expA.status, 200);
-  assert.equal(expA.json.data.backup_version, '8.0');
-  assert.equal(expA.json.version, 'arixclat-8.0');
+  assert.equal(expA.json.data.backup_version, '9.0');
+  assert.equal(expA.json.version, 'arixclat-9.0');
   assert.equal(expA.json.data.sessions.length, 1);
   assert.equal(expA.json.data.mocks.length, 1);
   assert.equal(expA.json.data.error_logs.length, 1);

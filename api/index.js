@@ -24,6 +24,10 @@ import {
   evaluateGamificationState
 } from './_lib/gamification.js';
 import { ERROR_TAXONOMY, ERROR_FAMILIES, ROOT_CAUSES, ERROR_STATUS_FLOW } from './_lib/taxonomy.js';
+import { SKILL_TAXONOMY } from './_lib/skills.js';
+import { sanitizeOpenRouterKeys, maskOpenRouterKeys, MAX_OPENROUTER_KEYS, OPENROUTER_MODEL } from './_lib/openrouter.js';
+import { computeV9AdvancedAnalytics, buildAdaptiveDailyPlan } from './_lib/v9engine.js';
+import { handleV9Routes } from './_lib/v9routes.js';
 import {
   validateSessionInput,
   validateMockInput,
@@ -93,7 +97,17 @@ const USER_SCOPED_TABLES = new Set([
   'mastery_records',
   'rewards',
   'audit_records',
-  'app_state_store'
+  'app_state_store',
+  'user_skill_mastery',
+  'revision_items',
+  'revision_reviews',
+  'preparation_plans',
+  'preparation_tasks',
+  'mock_import_jobs',
+  'learning_events',
+  'study_materials',
+  'current_affairs_items',
+  'ai_prep_runs'
 ]);
 
 const USER_SCOPED_UPSERT_TABLES = new Set([
@@ -101,7 +115,9 @@ const USER_SCOPED_UPSERT_TABLES = new Set([
   'daily_logs',
   'section_performance',
   'missions',
-  'rewards'
+  'rewards',
+  'user_skill_mastery',
+  'preparation_plans'
 ]);
 
 function scopeAppStateQuery(query, userId) {
@@ -596,7 +612,12 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       claimedRows,
       masteryRecords,
       questionLogs,
-      aiHistoryRows
+      aiHistoryRows,
+      tutorHistoryRows,
+      revisionItems,
+      currentAffairs,
+      studyMaterials,
+      learningEvents
     ] = await Promise.all([
       getPrimaryProfile(),
       getActiveBlueprint(),
@@ -614,9 +635,15 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       db.select('app_state_store', 'namespace=eq.weekly_claims&limit=200').catch(() => []),
       db.select('mastery_records', 'order=created_at.desc&limit=500').catch(() => []),
       db.select('question_logs', 'order=created_at.desc&limit=1000').catch(() => []),
-      db.select('app_state_store', 'namespace=eq.ai_analyst&state_key=eq.chat_history&limit=1').catch(() => [])
+      db.select('app_state_store', 'namespace=eq.ai_analyst&state_key=eq.chat_history&limit=1').catch(() => []),
+      db.select('app_state_store', 'namespace=eq.ai_tutor&state_key=eq.chat_history&limit=1').catch(() => []),
+      db.select('revision_items', 'state=neq.withdrawn&order=due_date.asc&limit=300').catch(() => []),
+      db.select('current_affairs_items', 'order=published_date.desc,created_at.desc&limit=100').catch(() => []),
+      db.select('study_materials', 'order=created_at.desc&limit=60').catch(() => []),
+      db.select('learning_events', 'order=event_time.desc&limit=60').catch(() => [])
     ]);
     const aiHistory = Array.isArray(aiHistoryRows?.[0]?.data?.items) ? aiHistoryRows[0].data.items : [];
+    const tutorHistory = Array.isArray(tutorHistoryRows?.[0]?.data?.items) ? tutorHistoryRows[0].data.items : [];
 
     const claimedMissions = (claimedRows || []).map((r) => r.state_key);
     const confidence = computeEvidenceConfidence({ dailyLogs, mocks, mockResults, errorLogs });
@@ -716,8 +743,35 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
     safeProfile.account_email = userEmail || '';
     const rawMeta = safeProfile.metadata && typeof safeProfile.metadata === 'object' ? { ...safeProfile.metadata } : {};
     safeProfile.has_custom_groq_key = Boolean(rawMeta.custom_groq_key);
+    safeProfile.openrouter_keys_status = maskOpenRouterKeys(rawMeta.openrouter_keys || []);
+    safeProfile.openrouter_key_count = safeProfile.openrouter_keys_status.length;
+    safeProfile.openrouter_model = OPENROUTER_MODEL;
+    safeProfile.daily_study_minutes = Number(rawMeta.daily_study_minutes || 60);
+    safeProfile.rest_days = Array.isArray(rawMeta.rest_days) ? rawMeta.rest_days : ['Sunday'];
     delete rawMeta.custom_groq_key;
+    delete rawMeta.openrouter_keys;
     safeProfile.metadata = rawMeta;
+
+    const localTodayIso = getLocalIsoDate(safeProfile.timezone || 'Asia/Kolkata');
+    const v9Analytics = computeV9AdvancedAnalytics({
+      questionLogs,
+      mocks: mocksWithSections,
+      errorLogs,
+      revisionItems,
+      blueprint,
+      todayIso: localTodayIso
+    });
+    const todayPlan = buildAdaptiveDailyPlan({
+      todayIso: localTodayIso,
+      availableMinutes: safeProfile.daily_study_minutes,
+      restDays: safeProfile.rest_days,
+      skillMap: v9Analytics.skill_map,
+      revisionItems,
+      currentAffairs,
+      errorLogs,
+      mocks: mocksWithSections,
+      dailyLogs
+    });
     delete safeProfile.pin_hash;
     safeProfile.pin_protected = pinProtected;
     safeProfile.visual_mode =
@@ -740,6 +794,13 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       weekly_reports: weeklyReports,
       monthly_reports: monthlyReports,
       ai_history: aiHistory,
+      tutor_history: tutorHistory,
+      revision_items: revisionItems,
+      current_affairs: currentAffairs,
+      study_materials: studyMaterials,
+      learning_events: learningEvents,
+      today_plan: todayPlan,
+      skill_taxonomy: SKILL_TAXONOMY,
       audit_records: auditRecords,
       analytics: {
         confidence,
@@ -750,7 +811,8 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
         weekly_discovery: weeklyDiscovery,
         personal_records: personalRecords,
         journey_archive: journeyArchive,
-        question_analytics: computeV8QuestionAnalytics({ questionLogs, sessions, mocks, errorLogs, dailyLogs })
+        question_analytics: computeV8QuestionAnalytics({ questionLogs, sessions, mocks, errorLogs, dailyLogs, blueprint }),
+        v9: v9Analytics
       },
       gamification,
       taxonomy: {
@@ -1233,8 +1295,14 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
         const id = cleanText(mockMatch[1], 64);
         const prev = await db.select('mocks', `id=eq.${id}&limit=1`);
         if (!prev.length) return sendJson(res, 404, { error: 'Mock not found.' });
-        await db.remove('mock_results', `mock_id=eq.${id}`);
-        await db.remove('mocks', `id=eq.${id}`);
+        await Promise.all([
+          db.remove('revision_items', `mock_id=eq.${encodeURIComponent(id)}`).catch(() => {}),
+          db.remove('error_logs', `mock_id=eq.${encodeURIComponent(id)}`).catch(() => {}),
+          db.remove('question_logs', `mock_id=eq.${encodeURIComponent(id)}`).catch(() => {}),
+          db.remove('mock_import_jobs', `mock_id=eq.${encodeURIComponent(id)}`).catch(() => {}),
+          db.remove('mock_results', `mock_id=eq.${encodeURIComponent(id)}`).catch(() => {})
+        ]);
+        await db.remove('mocks', `id=eq.${encodeURIComponent(id)}`);
         await logAudit('mock', id, 'delete', `Deleted mock "${prev[0].name}"`);
         await redis.invalidateAnalyticsCache();
         return sendJson(res, 200, { deleted: true });
@@ -1784,24 +1852,56 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           patch.showcase_codes = body.showcase_codes.slice(0, 6).map((c) => cleanText(c, 40));
         }
 
-        // Persist explicit 3-tier visual_mode ('immersive' | 'standard' | 'reduced_motion') in profile.metadata
+        const nextMeta = { ...(auth.profile.metadata || {}) };
+        let metaChanged = false;
+
+        // Groq API key — strictly reserved for AI Analyst only
         if (body.custom_groq_key !== undefined) {
           const cleanKey = cleanText(body.custom_groq_key, 128);
-          patch.metadata = { ...(patch.metadata || auth.profile.metadata || {}), custom_groq_key: cleanKey || null };
+          nextMeta.custom_groq_key = cleanKey || null;
+          metaChanged = true;
+        }
+        // OpenRouter API keys — up to MAX 7 free keys for nvidia/nemotron-3-ultra-550b-a55b:free
+        if (body.openrouter_keys !== undefined) {
+          if (!Array.isArray(body.openrouter_keys)) {
+            return sendJson(res, 400, { error: 'openrouter_keys must be an array of API key strings.' });
+          }
+          const nonEmpty = body.openrouter_keys.map((k) => String(k || '').trim()).filter(Boolean);
+          if (nonEmpty.length > MAX_OPENROUTER_KEYS) {
+            return sendJson(res, 400, { error: `Maximum ${MAX_OPENROUTER_KEYS} OpenRouter API keys allowed.` });
+          }
+          nextMeta.openrouter_keys = sanitizeOpenRouterKeys(nonEmpty);
+          metaChanged = true;
+        }
+        if (body.daily_study_minutes !== undefined) {
+          nextMeta.daily_study_minutes = clampInt(body.daily_study_minutes, 15, 240);
+          metaChanged = true;
+        }
+        if (Array.isArray(body.rest_days)) {
+          const validDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+          nextMeta.rest_days = body.rest_days.filter((d) => validDays.includes(d)).slice(0, 3);
+          metaChanged = true;
         }
         if (body.visual_mode && ['immersive', 'standard', 'reduced_motion'].includes(body.visual_mode)) {
-          patch.metadata = {
-            ...(auth.profile.metadata || {}),
-            visual_mode: body.visual_mode
-          };
+          nextMeta.visual_mode = body.visual_mode;
+          metaChanged = true;
           patch.reduced_motion = body.visual_mode === 'reduced_motion';
           patch.low_power_mode = body.visual_mode === 'standard';
         }
+        if (metaChanged) patch.metadata = nextMeta;
 
         const updated = await db.update('profile', `id=eq.${auth.profile.id}`, patch);
         await redis.invalidateAnalyticsCache();
         const safe = { ...(Array.isArray(updated) ? updated[0] : updated) };
         delete safe.pin_hash;
+        const safeMeta = safe.metadata && typeof safe.metadata === 'object' ? { ...safe.metadata } : {};
+        safe.has_custom_groq_key = Boolean(safeMeta.custom_groq_key);
+        safe.openrouter_keys_status = maskOpenRouterKeys(safeMeta.openrouter_keys || []);
+        safe.openrouter_key_count = safe.openrouter_keys_status.length;
+        safe.openrouter_model = OPENROUTER_MODEL;
+        delete safeMeta.custom_groq_key;
+        delete safeMeta.openrouter_keys;
+        safe.metadata = safeMeta;
         safe.visual_mode =
           safe.metadata?.visual_mode ||
           (safe.reduced_motion ? 'reduced_motion' : safe.low_power_mode ? 'standard' : 'immersive');
@@ -1889,6 +1989,12 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
 
         const safeProf = { ...profile };
         delete safeProf.pin_hash;
+        if (safeProf.metadata && typeof safeProf.metadata === 'object') {
+          const cleanMeta = { ...safeProf.metadata };
+          delete cleanMeta.custom_groq_key;
+          delete cleanMeta.openrouter_keys;
+          safeProf.metadata = cleanMeta;
+        }
         const mrByMock = {};
         for (const r of mockResults) {
           if (!mrByMock[r.mock_id]) mrByMock[r.mock_id] = [];
@@ -1896,11 +2002,45 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
         }
         const mocksFull = mocks.map((m) => ({ ...m, sections: mrByMock[m.id] || [] }));
 
+        const [
+          xpTx,
+          masteryRecs,
+          weeklyClaims,
+          errorOccs,
+          qLogs,
+          aiConvos,
+          skillMastery,
+          revItems,
+          revReviews,
+          prepPlans,
+          prepTasks,
+          importJobs,
+          learnEvents,
+          studyMats,
+          caItems
+        ] = await Promise.all([
+          db.select('xp_transactions', 'order=created_at.asc&limit=5000').catch(() => []),
+          db.select('mastery_records', 'order=created_at.asc&limit=2000').catch(() => []),
+          db.select('app_state_store', 'namespace=eq.weekly_claims&limit=500').catch(() => []),
+          db.select('error_occurrences', 'order=created_at.asc&limit=5000').catch(() => []),
+          db.select('question_logs', 'order=created_at.asc&limit=5000').catch(() => []),
+          db.select('ai_conversations', 'order=created_at.asc&limit=1000').catch(() => []),
+          db.select('user_skill_mastery', 'order=updated_at.desc&limit=500').catch(() => []),
+          db.select('revision_items', 'order=created_at.asc&limit=2000').catch(() => []),
+          db.select('revision_reviews', 'order=reviewed_at.asc&limit=5000').catch(() => []),
+          db.select('preparation_plans', 'order=plan_date.desc&limit=500').catch(() => []),
+          db.select('preparation_tasks', 'order=created_at.asc&limit=2000').catch(() => []),
+          db.select('mock_import_jobs', 'order=created_at.desc&limit=500').catch(() => []),
+          db.select('learning_events', 'order=created_at.desc&limit=5000').catch(() => []),
+          db.select('study_materials', 'order=created_at.desc&limit=500').catch(() => []),
+          db.select('current_affairs_items', 'order=event_date.desc&limit=500').catch(() => [])
+        ]);
+
         return sendJson(res, 200, {
           exported_at: new Date().toISOString(),
-          version: 'arixclat-8.0',
+          version: 'arixclat-9.0',
           data: {
-            backup_version: '8.0',
+            backup_version: '9.0',
             backup_id: `bk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
             profile: safeProf,
             blueprint,
@@ -1916,11 +2056,21 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
             weekly_reports: weeklyReports,
             monthly_reports: monthlyReports,
             audit_records: auditRecords,
-            xp_transactions: await db.select('xp_transactions', 'order=created_at.asc&limit=5000').catch(() => []),
-            mastery_records: await db.select('mastery_records', 'order=created_at.asc&limit=2000').catch(() => []),
-            weekly_claims: await db.select('app_state_store', 'namespace=eq.weekly_claims&limit=500').catch(() => []),
-            error_occurrences: await db.select('error_occurrences', 'order=created_at.asc&limit=5000').catch(() => []),
-            question_logs: await db.select('question_logs', 'order=created_at.asc&limit=5000').catch(() => [])
+            xp_transactions: xpTx,
+            mastery_records: masteryRecs,
+            weekly_claims: weeklyClaims,
+            error_occurrences: errorOccs,
+            question_logs: qLogs,
+            ai_conversations: aiConvos,
+            user_skill_mastery: skillMastery,
+            revision_items: revItems,
+            revision_reviews: revReviews,
+            preparation_plans: prepPlans,
+            preparation_tasks: prepTasks,
+            mock_import_jobs: importJobs,
+            learning_events: learnEvents,
+            study_materials: studyMats,
+            current_affairs_items: caItems
           }
         });
       }
@@ -2434,10 +2584,29 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
         });
       }
 
+      // V9 Complete Adaptive AI Preparation System Routes
+      const v9Handled = await handleV9Routes({
+        req,
+        res,
+        pathname,
+        method,
+        db,
+        redis,
+        auth,
+        tz,
+        parseBody,
+        sendJson,
+        logAudit,
+        getActiveBlueprint,
+        awardXpAndShards,
+        requestDeadlineMs
+      });
+      if (v9Handled !== null) return v9Handled;
+
       return sendJson(res, 404, { error: `Unknown endpoint: ${method} ${pathname}` });
     } catch (err) {
       const safeMsg = String(err?.message || 'Internal server error')
-        .replace(/gsk_[A-Za-z0-9_-]+/g, '[REDACTED]')
+        .replace(/gsk_[A-Za-z0-9_-]+/g, '[REDACTED]').replace(/sk-or-[A-Za-z0-9_-]+/g, '[REDACTED]')
         .replace(/sb_secret_[A-Za-z0-9_-]+/g, '[REDACTED]')
         .replace(/gQAA[A-Za-z0-9_-]+/g, '[REDACTED]');
       return sendJson(res, err?.status && err.status >= 400 && err.status < 600 ? err.status : 500, {

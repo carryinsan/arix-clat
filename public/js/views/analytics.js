@@ -222,10 +222,113 @@ export function renderAnalytics(root, state, app) {
           </div>
         </div>
       </div>
+
+      <!-- V9 Evidence-Aware Skill Mastery Map & Advanced Analytics -->
+      <div class="glass-card" id="v9-skill-map-card">
+        <div class="row-between" style="flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+          <div>
+            <div class="kpi-label text-purple">V9 EVIDENCE-AWARE SKILL MASTERY MAP</div>
+            <h3>Per-Skill Mastery (Bayesian Estimate &amp; Sample Size)</h3>
+            <p class="small muted">Under 8 tagged attempts = <strong>Low Evidence</strong> · 8–19 = <strong>Emerging</strong> · 20+ across 2+ days = <strong>Provisional Mastery</strong>. Aggregate-only mocks never fabricate skill scores.</p>
+          </div>
+          <span class="badge badge-cyan">Marking: +${(state.analytics?.v9?.marking_scheme?.positive ?? 1)} / -${(state.analytics?.v9?.marking_scheme?.negative ?? 0.25)}</span>
+        </div>
+        <div class="grid grid-3" style="gap:10px;">
+          ${(state.analytics?.v9?.skill_map || [])
+            .filter((s) => s.evidence_count > 0)
+            .slice(0, 12)
+            .map(
+              (s) => `
+              <div class="stepper-card">
+                <div class="row-between" style="margin-bottom:4px;">
+                  <span class="badge badge-cyan tiny">${esc(s.section.toUpperCase())}</span>
+                  <span class="badge ${s.status_label === 'Strong' ? 'badge-green' : s.status_label === 'Weak' ? 'badge-red' : 'badge-gold'} tiny">${esc(s.status_label)}</span>
+                </div>
+                <strong style="font-size:13.5px;">${esc(s.skill_label)}</strong>
+                <div class="mono" style="font-size:17px;font-weight:700;margin:4px 0;">${s.estimate_pct}% <span class="tiny muted">±${s.confidence_interval}%</span></div>
+                <div class="tiny muted">${s.evidence_count} Qs · ${s.distinct_dates} day(s) · ${esc(s.trend)}</div>
+              </div>`
+            )
+            .join('') || '<p class="small muted">Tag skills in Practice Lab or Mock CSV Import to populate your Skill Mastery Map.</p>'}
+        </div>
+      </div>
+
+      <!-- V9 Confidence Calibration, Retention Risk, Pacing & Data Quality -->
+      <div class="grid grid-2" style="gap:12px;">
+        <div class="glass-card">
+          <h3 style="margin-bottom:8px;">Confidence Calibration</h3>
+          <p class="tiny muted" style="margin-bottom:10px;">Checks whether your High/Medium/Low confidence matches real accuracy (${state.analytics?.v9?.guessed_correct_count || 0} guessed-correct item(s) flagged for reinforcement).</p>
+          <div class="stack" style="gap:8px;">
+            ${(state.analytics?.v9?.confidence_calibration || [])
+              .map(
+                (c) => `
+                <div class="row-between stepper-card">
+                  <strong>${esc(c.level)}</strong>
+                  <span class="mono small">${c.accuracy_pct !== null ? `${c.accuracy_pct}%` : '—'} (${c.correct}/${c.total})</span>
+                </div>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="glass-card">
+          <h3 style="margin-bottom:8px;">Retention Risk &amp; Data Quality Panel</h3>
+          <div class="grid grid-2" style="gap:8px;">
+            <div class="stepper-card">
+              <div class="tiny muted">Overdue Revisions</div>
+              <div class="mono" style="font-size:18px;font-weight:700;color:#dc2626;">${state.analytics?.v9?.retention_risk?.overdue_count || 0}</div>
+            </div>
+            <div class="stepper-card">
+              <div class="tiny muted">Fragile Cards (Lapses ≥ 2)</div>
+              <div class="mono" style="font-size:18px;font-weight:700;color:#d97706;">${state.analytics?.v9?.retention_risk?.fragile_count || 0}</div>
+            </div>
+            <div class="stepper-card">
+              <div class="tiny muted">Aggregate-Only Mocks</div>
+              <div class="mono" style="font-size:18px;font-weight:700;">${state.analytics?.v9?.data_quality?.aggregate_only_mocks || 0}</div>
+            </div>
+            <div class="stepper-card">
+              <div class="tiny muted">Pending Unverified Keys</div>
+              <div class="mono" style="font-size:18px;font-weight:700;">${state.analytics?.v9?.data_quality?.pending_key_questions || 0}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- V9 What-If Scenario Simulator (Explicit Assumptions, Zero AIR Guarantees) -->
+      <div class="glass-card">
+        <h3 style="margin-bottom:4px;">What-If Score Scenario Simulator</h3>
+        <p class="tiny muted" style="margin-bottom:10px;">Calculates net score impact strictly from your blueprint marking scheme (+${state.analytics?.v9?.marking_scheme?.positive ?? 1} / -${state.analytics?.v9?.marking_scheme?.negative ?? 0.25}). Illustrative arithmetic only — never predicts or guarantees an AIR.</p>
+        <div class="grid grid-3" style="gap:10px;align-items:end;">
+          <div>
+            <label class="tiny muted">Extra Correct Answers</label>
+            <input type="number" id="sim-extra-correct" min="0" max="40" value="5" />
+          </div>
+          <div>
+            <label class="tiny muted">Wrong Answers Eliminated (Skipped Instead)</label>
+            <input type="number" id="sim-cut-wrong" min="0" max="40" value="4" />
+          </div>
+          <div class="stepper-card" style="background:#eef2ff;">
+            <div class="tiny muted">Estimated Net Score Gain</div>
+            <div id="sim-result" class="mono" style="font-size:20px;font-weight:800;color:#4338ca;">+${((5 * (state.analytics?.v9?.marking_scheme?.positive ?? 1)) + (4 * (state.analytics?.v9?.marking_scheme?.negative ?? 0.25))).toFixed(2)} marks</div>
+          </div>
+        </div>
+      </div>
     </div>
   `;
 
   document.getElementById('ana-log-btn')?.addEventListener('click', () => app.navigate('daily-pulse'));
   renderTrajectoryChart('ana-traj-chart', state.mocks || []);
   renderSectionBalanceChart('ana-bal-chart', state.daily_logs || [], state.blueprint);
+
+  const updateSim = () => {
+    const pos = Number(state.analytics?.v9?.marking_scheme?.positive ?? 1);
+    const neg = Number(state.analytics?.v9?.marking_scheme?.negative ?? 0.25);
+    const ec = Math.max(0, Number(document.getElementById('sim-extra-correct')?.value || 0));
+    const cw = Math.max(0, Number(document.getElementById('sim-cut-wrong')?.value || 0));
+    const gain = (ec * pos + cw * neg).toFixed(2);
+    const out = document.getElementById('sim-result');
+    if (out) out.textContent = `+${gain} marks`;
+  };
+  document.getElementById('sim-extra-correct')?.addEventListener('input', updateSim);
+  document.getElementById('sim-cut-wrong')?.addEventListener('input', updateSim);
 }

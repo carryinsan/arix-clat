@@ -42,7 +42,7 @@ export function renderDailyPulse(root, state, app) {
     question_number: i + 1,
     outcome: 'correct',
     time_seconds: '',
-    primary_error_code: getCodesForSection(state.taxonomy, gridSection).primary[0]?.code || 'NOT_SURE',
+    primary_error_code: 'NOT_SURE',
     secondary_error_code: '',
     root_cause: rootCauses[0] || 'Rushed reading',
     notes: ''
@@ -328,7 +328,7 @@ export function renderDailyPulse(root, state, app) {
       const secEl = document.getElementById('sg-section');
       secEl?.addEventListener('change', () => {
         gridSection = secEl.value;
-        const defCode = getCodesForSection(state.taxonomy, gridSection).primary[0]?.code || 'NOT_SURE';
+        const defCode = 'NOT_SURE';
         questions = questions.map((q) => ({ ...q, primary_error_code: defCode, secondary_error_code: '' }));
         renderPage();
       });
@@ -336,7 +336,7 @@ export function renderDailyPulse(root, state, app) {
       root.querySelectorAll('[data-set-count]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const target = Number(btn.dataset.setCount);
-          const defCode = getCodesForSection(state.taxonomy, gridSection).primary[0]?.code || 'NOT_SURE';
+          const defCode = 'NOT_SURE';
           const next = [];
           for (let i = 0; i < target; i++) {
             next.push(
@@ -357,7 +357,7 @@ export function renderDailyPulse(root, state, app) {
       });
 
       document.getElementById('sg-add-q')?.addEventListener('click', () => {
-        const defCode = getCodesForSection(state.taxonomy, gridSection).primary[0]?.code || 'NOT_SURE';
+        const defCode = 'NOT_SURE';
         questions.push({
           question_number: questions.length + 1,
           outcome: 'correct',

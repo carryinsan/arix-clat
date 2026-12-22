@@ -28,6 +28,11 @@ import { renderAscent } from './views/ascent.js';
 import { renderVault } from './views/vault.js';
 import { renderReports } from './views/reports.js';
 import { renderSettings } from './views/settings.js';
+import { renderPracticeLab } from './views/practiceLab.js';
+import { renderRevision } from './views/revision.js';
+import { renderCurrentAffairs } from './views/currentAffairs.js';
+import { renderTutor } from './views/tutor.js';
+import { renderLibrary } from './views/library.js';
 
 const AVATAR_GLYPHS = {
   A: '◆',
@@ -39,16 +44,21 @@ const AVATAR_GLYPHS = {
 };
 
 const ROUTES = {
-  dashboard: { title: 'Home Overview', render: renderDashboard },
-  'daily-pulse': { title: 'Log Practice & Mistakes', render: renderDailyPulse },
-  mocks: { title: 'Mock Tests', render: renderMocks },
+  dashboard: { title: 'Preparation Home', render: renderDashboard },
+  'practice-lab': { title: 'CLAT Practice Lab', render: renderPracticeLab },
+  'daily-pulse': { title: 'Smart Input & Practice Log', render: renderDailyPulse },
+  mocks: { title: 'Mock & Answer Import Centre', render: renderMocks },
+  revision: { title: 'Spaced Repetition Revision', render: renderRevision },
+  'current-affairs': { title: 'Current Affairs Command Centre', render: renderCurrentAffairs },
+  tutor: { title: 'AI Tutor (OpenRouter)', render: renderTutor },
+  analytics: { title: 'Smart Analytics & Skill Map', render: renderAnalytics },
+  library: { title: 'Study Library', render: renderLibrary },
   errors: { title: 'Mistake Tracker', render: renderErrors },
-  analytics: { title: 'Smart Analytics', render: renderAnalytics },
-  analyst: { title: 'AI Analyst', render: renderAnalyst },
+  analyst: { title: 'AI Analyst (Groq)', render: renderAnalyst },
   ascent: { title: '3D Journey', render: renderAscent },
   vault: { title: '3D Trophies & Rewards', render: renderVault },
   reports: { title: 'Reports & PDF', render: renderReports },
-  settings: { title: 'Settings & Backup', render: renderSettings }
+  settings: { title: 'Settings, AI Keys & Backup', render: renderSettings }
 };
 
 let currentRoute = 'dashboard';

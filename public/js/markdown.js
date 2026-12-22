@@ -88,12 +88,31 @@ function parseAlignments(sepLine) {
   });
 }
 
+function healMarkdownInput(raw) {
+  let s = String(raw ?? '').replace(/\r\n?/g, '\n');
+  s = s.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<reasoning>[\s\S]*?<\/reasoning>/gi, '').trim();
+  if (s.startsWith('{') && s.endsWith('}')) {
+    try {
+      const obj = JSON.parse(s);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        const readable = obj.teaching_explanation || obj.answer || obj.direct_answer || obj.student_facing_summary || obj.short_answer || obj.explanation;
+        if (readable) s = String(readable);
+      }
+    } catch { /* keep as text */ }
+  }
+  const fenceCount = (s.match(/^```/gm) || []).length;
+  if (fenceCount % 2 === 1) s += '\n```';
+  const ddCount = (s.match(/\$\$/g) || []).length;
+  if (ddCount % 2 === 1) s += '\n$';
+  return s;
+}
+
 export function renderRichMarkdown(raw) {
   if (!raw || !String(raw).trim()) {
     return '<p class="muted small">No response content.</p>';
   }
 
-  let src = String(raw).replace(/\r\n?/g, '\n');
+  let src = healMarkdownInput(raw);
 
   // 1. Protect fenced code blocks before math/markdown extraction
   const fencedBlocks = [];

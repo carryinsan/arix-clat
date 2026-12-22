@@ -9,6 +9,81 @@ export function renderSettings(root, state, app) {
 
   root.innerHTML = `
     <div class="stack">
+
+      <!-- V9 AI API Keys & Smart 7-Key OpenRouter Rotation Manager -->
+      <div class="glass-card" id="v9-ai-keys-card">
+        <div class="row-between" style="flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+          <div>
+            <div class="kpi-label text-purple">AI ENGINE CONFIGURATION · STRICT SEPARATION</div>
+            <h3 style="font-size:18px;">Groq Key (AI Analyst Only) &amp; Up to 7 Free OpenRouter Keys (Smart Rotation)</h3>
+            <p class="small muted">Your <strong>Groq API key</strong> is used <em>exclusively</em> for AI Analyst performance reports. Your up to <strong>7 free OpenRouter API keys</strong> rotate automatically (least-used + 429 cooldown) on <code>${esc(p.openrouter_model || 'nvidia/nemotron-3-ultra-550b-a55b:free')}</code> for AI Tutor, Practice Lab, Study Library, and Current Affairs.</p>
+          </div>
+          <div class="row" style="gap:6px;">
+            <span class="badge ${p.has_custom_groq_key ? 'badge-green' : 'badge-cyan'}">Groq: ${p.has_custom_groq_key ? 'Connected' : 'Default'}</span>
+            <span class="badge badge-purple">OpenRouter: ${p.openrouter_key_count || 0}/7 Keys</span>
+          </div>
+        </div>
+
+        <div class="grid grid-2" style="gap:16px;align-items:start;">
+          <!-- Groq Key (Analyst Only) -->
+          <div class="stepper-card">
+            <h4 style="margin-bottom:6px;">1. Groq API Key (AI Analyst Only)</h4>
+            <p class="tiny muted" style="margin-bottom:10px;">Used strictly by AI Analyst for performance evaluation, weekly briefings, and monthly debriefs.</p>
+            <form id="settings-groq-form" class="row" style="gap:8px;">
+              <input type="password" id="settings-groq-key" placeholder="gsk_... (leave blank to keep current)" style="flex:1;" autocomplete="off" />
+              <button type="submit" class="btn btn-primary btn-sm">Save Groq Key</button>
+              ${p.has_custom_groq_key ? '<button type="button" id="settings-groq-clear" class="btn btn-outline btn-sm">Clear</button>' : ''}
+            </form>
+            <div style="margin-top:14px;padding-top:12px;border-top:1px solid #e2e8f0;">
+              <h4 style="margin-bottom:6px;">Adaptive Planner Defaults</h4>
+              <form id="settings-planner-form" class="row" style="gap:8px;align-items:end;flex-wrap:wrap;">
+                <div style="flex:1;min-width:130px;">
+                  <label class="tiny muted">Daily Study Minutes</label>
+                  <input type="number" id="settings-daily-mins" min="15" max="240" value="${Number(p.daily_study_minutes || 60)}" />
+                </div>
+                <div style="flex:1;min-width:140px;">
+                  <label class="tiny muted">Protected Rest Day</label>
+                  <select id="settings-rest-day">
+                    ${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map((d) => `<option value="${d}" ${(p.rest_days || ['Sunday']).includes(d) ? 'selected' : ''}>${d}</option>`).join('')}
+                  </select>
+                </div>
+                <button type="submit" class="btn btn-outline btn-sm">Save Plan Defaults</button>
+              </form>
+            </div>
+          </div>
+
+          <!-- Up to 7 Free OpenRouter Keys -->
+          <div class="stepper-card">
+            <h4 style="margin-bottom:4px;">2. OpenRouter Free Keys (Max 7 · Smart Rotation)</h4>
+            <p class="tiny muted" style="margin-bottom:10px;">Model: <code>nvidia/nemotron-3-ultra-550b-a55b:free</code>. Add 1 to 7 free keys from openrouter.ai — keys share load evenly and auto-cooldown on rate limits so they don't run out.</p>
+            ${
+              (p.openrouter_keys_status || []).length
+                ? `<div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+                    ${p.openrouter_keys_status
+                      .map(
+                        (k) =>
+                          `<span class="badge ${k.status === 'ready' ? 'badge-green' : k.status === 'cooldown' ? 'badge-gold' : 'badge-red'} tiny mono">Slot #${k.slot}: ${esc(k.masked)} · ${k.used_today} req${k.cooldown_seconds_left ? ` (CD ${k.cooldown_seconds_left}s)` : ''}</span>`
+                      )
+                      .join('')}
+                  </div>`
+                : '<p class="tiny muted" style="margin-bottom:8px;">No OpenRouter keys saved yet.</p>'
+            }
+            <form id="settings-or-form" class="stack" style="gap:6px;">
+              ${[1, 2, 3, 4, 5, 6, 7]
+                .map(
+                  (n) =>
+                    `<input type="password" class="or-key-slot" data-slot="${n}" placeholder="OpenRouter Key #${n} (sk-or-v1-...)" autocomplete="off" style="font-size:13px;padding:7px 10px;" />`
+                )
+                .join('')}
+              <div class="row" style="gap:8px;margin-top:6px;">
+                <button type="submit" class="btn btn-primary btn-sm">Save OpenRouter Keys (Up to 7)</button>
+                ${p.openrouter_key_count ? '<button type="button" id="settings-or-clear" class="btn btn-outline btn-sm">Clear All Keys</button>' : ''}
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+
       <!-- Profile, Study-First Controls & 3-Tier Persistent Graphics Settings -->
       <div class="grid grid-2">
         <div class="glass-card">
@@ -322,6 +397,81 @@ export function renderSettings(root, state, app) {
       await app.refreshState();
     } catch (err) {
       app.toast(`Restore failed: ${err.message}`, 'error');
+    }
+  });
+
+  document.getElementById('settings-groq-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const key = document.getElementById('settings-groq-key')?.value?.trim() || '';
+    if (!key.startsWith('gsk_')) {
+      app.toast('Groq API keys start with gsk_.', 'error');
+      return;
+    }
+    try {
+      await apiFetch('/api/profile', { method: 'PATCH', body: { custom_groq_key: key } });
+      app.toast('Groq API key saved (strictly for AI Analyst).', 'gold');
+      await app.refreshState(true);
+    } catch (err) {
+      app.toast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('settings-groq-clear')?.addEventListener('click', async () => {
+    try {
+      await apiFetch('/api/profile', { method: 'PATCH', body: { custom_groq_key: '' } });
+      app.toast('Personal Groq key cleared.', 'info');
+      await app.refreshState(true);
+    } catch (err) {
+      app.toast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('settings-or-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const keys = Array.from(root.querySelectorAll('.or-key-slot'))
+      .map((el) => el.value.trim())
+      .filter(Boolean);
+    if (!keys.length) {
+      app.toast('Paste at least 1 OpenRouter API key (up to 7).', 'error');
+      return;
+    }
+    if (keys.length > 7) {
+      app.toast('Maximum 7 OpenRouter API keys allowed.', 'error');
+      return;
+    }
+    try {
+      await apiFetch('/api/profile', { method: 'PATCH', body: { openrouter_keys: keys } });
+      app.toast(`Saved ${keys.length} OpenRouter key(s) with smart rotation enabled!`, 'gold');
+      await app.refreshState(true);
+    } catch (err) {
+      app.toast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('settings-or-clear')?.addEventListener('click', async () => {
+    try {
+      await apiFetch('/api/profile', { method: 'PATCH', body: { openrouter_keys: [] } });
+      app.toast('All OpenRouter keys cleared.', 'info');
+      await app.refreshState(true);
+    } catch (err) {
+      app.toast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('settings-planner-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await apiFetch('/api/profile', {
+        method: 'PATCH',
+        body: {
+          daily_study_minutes: Number(document.getElementById('settings-daily-mins').value || 60),
+          rest_days: [document.getElementById('settings-rest-day').value]
+        }
+      });
+      app.toast('Adaptive Planner defaults saved!', 'gold');
+      await app.refreshState(true);
+    } catch (err) {
+      app.toast(err.message, 'error');
     }
   });
 }
