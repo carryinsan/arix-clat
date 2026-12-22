@@ -625,13 +625,15 @@ try {
       }
     });
     assert.strictEqual(tLock.status, 200, JSON.stringify(tLock.body));
-    assert.strictEqual(tLock.body.entry?.model, 'nvidia/nemotron-3-ultra-550b-a55b:free', `Unexpected tutor body: ${JSON.stringify(tLock.body)}`);
+    assert.strictEqual(tLock.body.entry?.model, 'Live Study AI', `Model name must not leak to UI: ${JSON.stringify(tLock.body)}`);
+    assert.strictEqual(env.openRouterCalls[env.openRouterCalls.length - 1].body.model, 'nvidia/nemotron-3-ultra-550b-a55b:free');
     const lastSys = env.openRouterCalls[env.openRouterCalls.length - 1].body.messages[0].content;
     assert.ok(lastSys.toUpperCase().includes('LOCKED'), 'System prompt must enforce LOCKED TEST MODE');
 
     const sets = await callApi('GET', '/api/practice/sets', { cookies: cookieA });
     assert.strictEqual(sets.status, 200);
-    assert.ok(sets.body.sets.length >= 5, 'Must include curated original sets for all 5 sections');
+    assert.strictEqual(sets.body.live_only, true, 'Practice Lab must be 100% live-only');
+    assert.strictEqual(sets.body.sets.length, 0, 'Must have ZERO hardcoded starter sets');
 
     const pSub1 = await callApi('POST', '/api/practice/submit', {
       cookies: cookieA,

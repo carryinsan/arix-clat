@@ -366,36 +366,48 @@ export function buildAdaptiveDailyPlan({
     });
   }
 
-  // 2. Evidenced Weak Skills (ONLY skills with >= 8 attempts so 1 bad question never rewrites the plan!)
+  // 2. Live Weakness-Targeted Hard Passages (adapts daily from real accuracy & recent errors)
   const evidencedWeak = (skillMap || [])
-    .filter((s) => s.evidence_count >= 8 && s.estimate_pct < 72)
+    .filter((s) => s.evidence_count >= 3 && s.estimate_pct < 76)
     .sort((a, b) => a.estimate_pct - b.estimate_pct);
 
   for (const s of evidencedWeak.slice(0, 2)) {
+    const isReading = ['english', 'legal', 'logical'].includes(s.section);
+    const focusNote = `Targeting ${s.skill_label} (${s.estimate_pct}% accuracy across ${s.evidence_count} questions)`;
     candidates.push({
       task_type: 'practice_skill',
       section: s.section,
       target_skill: s.skill_key,
-      title: `Targeted Practice: ${s.skill_label}`,
-      reason: `Evidenced weakness (${s.estimate_pct}% across ${s.evidence_count} attempts, ${s.distinct_dates} day(s)).`,
-      priority_score: Number((92 - s.estimate_pct * 0.4).toFixed(1)),
-      expected_minutes: 20,
-      evidence_refs: [{ type: 'skill', id: s.skill_key, attempts: s.evidence_count }]
+      title: `Hard ${s.section.toUpperCase()} Drill: ${s.skill_label}`,
+      reason: `Weak area (${s.estimate_pct}% across ${s.evidence_count} questions). Tap to generate a fresh ${isReading ? '450-word ' : ''}passage right now.`,
+      priority_score: Number((93 - s.estimate_pct * 0.4).toFixed(1)),
+      expected_minutes: 15,
+      evidence_refs: [
+        { type: 'skill', id: s.skill_key, attempts: s.evidence_count },
+        { type: 'auto_launch', view: 'practice', section: s.section, skill_key: s.skill_key, difficulty: 'hard', count: 5, auto_generate: true, focus_note: focusNote }
+      ]
     });
   }
 
-  // 3. Repeated Mistake Pattern Drill
+  // 3. Repeated Mistake Pattern Drill (generates a live hard passage targeting this mistake)
   const topErr = [...unresolvedErrors].sort((a, b) => Number(b.occurrence_count || 1) - Number(a.occurrence_count || 1))[0];
   if (topErr) {
+    const errSec = ['english', 'legal', 'logical', 'gk', 'qt'].includes(String(topErr.section || '').toLowerCase())
+      ? String(topErr.section).toLowerCase()
+      : 'legal';
+    const focusNote = `Fix repeated mistake ${topErr.primary_error_code} (${topErr.root_cause || 'close option trap'})`;
     candidates.push({
       task_type: 'mistake_review',
-      section: topErr.section || 'general',
+      section: errSec,
       target_skill: null,
-      title: `Fix Recurring Mistake: ${topErr.primary_error_code}`,
-      reason: `Logged ${topErr.occurrence_count || 1} time(s) in ${topErr.section} (root cause: ${topErr.root_cause || 'Needs diagnosis'}).`,
-      priority_score: 84,
+      title: `Fix Repeated Mistake: ${topErr.primary_error_code}`,
+      reason: `Happened ${topErr.occurrence_count || 1} time(s) in ${errSec.toUpperCase()}. Tap to practice a live hard passage targeting this trap.`,
+      priority_score: 86,
       expected_minutes: 15,
-      evidence_refs: [{ type: 'error_log', id: topErr.id, code: topErr.primary_error_code }]
+      evidence_refs: [
+        { type: 'error_log', id: topErr.id, code: topErr.primary_error_code },
+        { type: 'auto_launch', view: 'practice', section: errSec, skill_key: null, difficulty: 'hard', count: 5, auto_generate: true, focus_note: focusNote }
+      ]
     });
   }
 
@@ -404,24 +416,34 @@ export function buildAdaptiveDailyPlan({
     task_type: 'current_affairs',
     section: 'gk',
     target_skill: 'gk_event_recall',
-    title: dueCA.length ? `Review ${Math.min(dueCA.length, 5)} Current Affairs Briefings` : 'Log Today’s Current Affairs Digest',
-    reason: dueCA.length ? `${dueCA.length} GK/CA item(s) ready for active recall.` : 'Daily 10-minute Current Affairs habit protects GK retention.',
+    title: dueCA.length ? `Review ${Math.min(dueCA.length, 5)} Current Affairs Notes` : 'Log Today’s Current Affairs',
+    reason: dueCA.length ? `${dueCA.length} GK note(s) ready for quick recall.` : 'Daily 10-minute Current Affairs habit keeps GK sharp.',
     priority_score: dueCA.length ? 80 : 68,
     expected_minutes: 10,
     evidence_refs: dueCA.slice(0, 3).map((c) => ({ type: 'current_affairs', id: c.id }))
   });
 
-  // 5. Diagnostic / Balanced Practice when evidence is still low
+  // 5. Daily Rotating Hard Passage when building baseline (rotates Legal / Logical / English by day)
   if (evidencedWeak.length === 0) {
+    const dayNum = Number(safeDateStr.slice(-2)) || 1;
+    const rotatingDrills = [
+      { section: 'legal', skill_key: 'le_fact_application', label: 'Hard Legal Passage (450 words)' },
+      { section: 'logical', skill_key: 'lr_assumption', label: 'Hard Logical Reasoning Passage (450 words)' },
+      { section: 'english', skill_key: 'rc_inference', label: 'Hard English Reading Passage (450 words)' }
+    ];
+    const pick = rotatingDrills[dayNum % rotatingDrills.length];
     candidates.push({
       task_type: 'diagnostic_practice',
-      section: 'legal',
-      target_skill: 'le_fact_application',
-      title: 'Run a 15-Min Practice Lab Set (Build Skill Evidence)',
-      reason: 'Most skills still have under 8 tagged attempts; a timed set calibrates your skill map.',
-      priority_score: 76,
+      section: pick.section,
+      target_skill: pick.skill_key,
+      title: `Today's Live Drill: ${pick.label}`,
+      reason: 'Tap to generate a fresh 450-word passage with close CLAT options and track your weak areas.',
+      priority_score: 82,
       expected_minutes: 15,
-      evidence_refs: [{ type: 'data_quality', note: 'insufficient_skill_evidence' }]
+      evidence_refs: [
+        { type: 'data_quality', note: 'daily_live_drill' },
+        { type: 'auto_launch', view: 'practice', section: pick.section, skill_key: pick.skill_key, difficulty: 'hard', count: 5, auto_generate: true, focus_note: pick.label }
+      ]
     });
   }
 

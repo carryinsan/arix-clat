@@ -36,7 +36,7 @@ export function renderDashboard(root, state, app) {
       <div class="glass-card" id="v9-command-centre" style="border-top:4px solid #4f46e5;">
         <div class="row-between" style="flex-wrap:wrap;gap:10px;margin-bottom:12px;">
           <div>
-            <div class="kpi-label text-purple">TODAY'S ADAPTIVE PREPARATION PLAN</div>
+            <div class="kpi-label text-purple">TODAY'S ADAPTIVE TIMETABLE</div>
             <h2 style="font-size:20px;">Your Next Highest-Value CLAT Actions (${plan.available_minutes || 60} min)</h2>
             <p class="small muted">${esc(plan.explanation || 'Ranked automatically from your due revisions, evidenced weaknesses, and mock cadence.')}</p>
           </div>
@@ -64,7 +64,15 @@ export function renderDashboard(root, state, app) {
                 </div>
                 <div style="font-weight:700;font-size:14.5px;color:#0f172a;margin-bottom:4px;">${esc(t.title)}</div>
                 <p class="tiny muted" style="margin-bottom:8px;"><strong>Why:</strong> ${esc(t.reason)}</p>
-                <button type="button" class="btn btn-outline btn-sm" data-launch-task="${esc(t.task_type)}">Start Now →</button>
+                <button type="button" class="btn btn-primary btn-sm" data-launch-task-idx="${idx}">${
+                  ['practice_skill', 'diagnostic_practice', 'mistake_review'].includes(t.task_type)
+                    ? 'Generate Live Passage →'
+                    : t.task_type === 'revision'
+                      ? 'Review Cards →'
+                      : t.task_type === 'current_affairs'
+                        ? 'Open GK Notes →'
+                        : 'Start Now →'
+                }</button>
               </div>`
             )
             .join('')}
@@ -74,7 +82,7 @@ export function renderDashboard(root, state, app) {
           <div class="stepper-card" style="cursor:pointer;" data-v9-nav="revision">
             <div class="tiny muted">DUE REVISIONS</div>
             <div class="mono" style="font-size:20px;font-weight:800;color:${dueRev ? '#dc2626' : '#16a34a'};">${dueRev}</div>
-            <div class="tiny muted">Spaced cards due today</div>
+            <div class="tiny muted">Revision cards due today</div>
           </div>
           <div class="stepper-card" style="cursor:pointer;" data-v9-nav="analytics">
             <div class="tiny muted">WEAKNESS OF THE WEEK</div>
@@ -367,14 +375,32 @@ export function renderDashboard(root, state, app) {
     el.addEventListener('click', () => app.navigate(el.dataset.v9Nav));
   });
 
-  root.querySelectorAll('[data-launch-task]').forEach((btn) => {
+  root.querySelectorAll('[data-launch-task-idx]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const t = btn.dataset.launchTask;
-      if (t === 'revision') app.navigate('revision');
-      else if (t === 'current_affairs') app.navigate('current-affairs');
-      else if (t === 'mistake_review') app.navigate('errors');
-      else if (t === 'mock_test') app.navigate('mocks');
-      else app.navigate('practice-lab');
+      const idx = Number(btn.dataset.launchTaskIdx);
+      const task = (plan.tasks || [])[idx];
+      if (!task) { app.navigate('practice-lab'); return; }
+      const refs = Array.isArray(task.evidence_refs) ? task.evidence_refs : [];
+      const autoCfg = refs.find((r) => r && r.type === 'auto_launch');
+      if (autoCfg || ['practice_skill', 'diagnostic_practice', 'mistake_review'].includes(task.task_type)) {
+        app.launchLiveTask({
+          view: 'practice-lab',
+          section: autoCfg?.section || task.section || 'legal',
+          skill_key: autoCfg?.skill_key || task.target_skill || null,
+          difficulty: autoCfg?.difficulty || 'hard',
+          count: autoCfg?.count || 5,
+          auto_generate: true,
+          focus_note: autoCfg?.focus_note || task.title || ''
+        });
+      } else if (task.task_type === 'revision') {
+        app.navigate('revision');
+      } else if (task.task_type === 'current_affairs') {
+        app.navigate('current-affairs');
+      } else if (task.task_type === 'mock_test') {
+        app.navigate('mocks');
+      } else {
+        app.navigate('practice-lab');
+      }
     });
   });
 }

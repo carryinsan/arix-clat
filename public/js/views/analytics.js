@@ -228,7 +228,7 @@ export function renderAnalytics(root, state, app) {
         <div class="row-between" style="flex-wrap:wrap;gap:8px;margin-bottom:12px;">
           <div>
             <div class="kpi-label text-purple">V9 EVIDENCE-AWARE SKILL MASTERY MAP</div>
-            <h3>Per-Skill Mastery (Bayesian Estimate &amp; Sample Size)</h3>
+            <h3>Your Skill Scores &amp; Practice Count</h3>
             <p class="small muted">Under 8 tagged attempts = <strong>Low Evidence</strong> · 8–19 = <strong>Emerging</strong> · 20+ across 2+ days = <strong>Provisional Mastery</strong>. Aggregate-only mocks never fabricate skill scores.</p>
           </div>
           <span class="badge badge-cyan">Marking: +${(state.analytics?.v9?.marking_scheme?.positive ?? 1)} / -${(state.analytics?.v9?.marking_scheme?.negative ?? 0.25)}</span>

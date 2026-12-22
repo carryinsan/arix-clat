@@ -4,13 +4,13 @@ import { esc, apiFetch } from '../api.js';
 import { renderRichMarkdown } from '../markdown.js';
 
 const TUTOR_MODES = [
-  { key: 'explain', label: 'Explain Concept' },
-  { key: 'passage', label: 'Passage Structure' },
-  { key: 'option_analysis', label: 'Option Analysis' },
-  { key: 'hint', label: 'Progressive Hints' },
-  { key: 'socratic', label: 'Socratic Mode' },
-  { key: 'changed_fact', label: 'Changed-Fact Drill' },
-  { key: 'transfer', label: 'Transfer Exercise' }
+  { key: 'explain', label: 'Explain Simply' },
+  { key: 'passage', label: 'Break Down Passage' },
+  { key: 'option_analysis', label: 'Why Other Options Are Wrong' },
+  { key: 'hint', label: 'Give Me a Hint' },
+  { key: 'socratic', label: 'Quiz Me Step-by-Step' },
+  { key: 'changed_fact', label: 'What If the Facts Changed?' },
+  { key: 'transfer', label: 'Try a Similar Question' }
 ];
 
 export function renderTutor(root, state, app) {
@@ -24,11 +24,11 @@ export function renderTutor(root, state, app) {
         <div class="glass-card glow">
           <div class="row-between" style="flex-wrap:wrap;gap:10px;margin-bottom:12px;">
             <div>
-              <div class="kpi-label text-cyan">ADAPTIVE AI TUTOR (SEPARATE FROM AI ANALYST)</div>
-              <h2 style="font-size:21px;">Concept Teaching, Passage Breakdown &amp; Socratic Guidance</h2>
-              <p class="small muted">Powered by your rotating OpenRouter free keys (<code>${esc(state.profile?.openrouter_model || 'nvidia/nemotron-3-ultra-550b-a55b:free')}</code>). Distinguishes source facts, inference, and uncertainty.</p>
+              <div class="kpi-label text-cyan">PERSONAL STUDY HELPER</div>
+              <h2 style="font-size:21px;">Simple Explanations, Passage Help &amp; Step-by-Step Practice</h2>
+              <p class="small muted">Paste any passage, confusing option pair, legal rule, or math step to get clear, exam-focused help.</p>
             </div>
-            <span class="badge badge-purple">OpenRouter Keys: ${state.profile?.openrouter_key_count || 0}/7</span>
+            <span class="badge badge-purple">Study AI Keys: ${state.profile?.openrouter_key_count || 0}/7</span>
           </div>
 
           <form id="tutor-form" class="stack" style="gap:10px;">
@@ -73,7 +73,7 @@ export function renderTutor(root, state, app) {
                 <input type="checkbox" id="tutor-locked" />
                 <span><strong>Locked Test Mode</strong> (do not reveal the final answer — hints &amp; scaffolding only)</span>
               </label>
-              <button type="submit" id="tutor-submit" class="btn btn-primary">Ask AI Tutor</button>
+              <button type="submit" id="tutor-submit" class="btn btn-primary">Ask Study Helper</button>
             </div>
           </form>
         </div>
@@ -149,13 +149,13 @@ export function renderTutor(root, state, app) {
         activeEntry = res.entry;
         history = Array.isArray(res.tutor_history) ? res.tutor_history : [res.entry, ...history];
         state.tutor_history = history;
-        if (res.fallback) app.toast('Showing offline guided mode — add free OpenRouter keys in Settings for live Nemotron-3 Ultra.', 'info');
+        if (res.fallback) app.toast('Showing quick guide — add your free Study AI keys in Settings for live explanations.', 'info');
         draw();
       } catch (err) {
         app.toast(err.message, 'error');
       } finally {
         btn.disabled = false;
-        btn.textContent = 'Ask AI Tutor';
+        btn.textContent = 'Ask Study Helper';
       }
     });
 

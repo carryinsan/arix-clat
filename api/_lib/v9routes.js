@@ -3,8 +3,9 @@
 // AI Tutor, Practice Lab Generation, Current Affairs, Study Library & Mock Diagnosis.
 // Groq is NEVER called here (strictly reserved for AI Analyst).
 
-import { SKILL_TAXONOMY, SKILL_MAP, ORIGINAL_PRACTICE_SETS, CURRENT_AFFAIRS_THEMES, normalizeSectionKey } from './skills.js';
-import { callOpenRouterSmart, OPENROUTER_MODEL } from './openrouter.js';
+import crypto from 'node:crypto';
+import { SKILL_TAXONOMY, SKILL_MAP, CURRENT_AFFAIRS_THEMES, normalizeSectionKey } from './skills.js';
+import { callOpenRouterSmart } from './openrouter.js';
 import { runPreparationAI } from './preparation-ai/service.js';
 import {
   resolveMarkingScheme,
@@ -437,17 +438,19 @@ export async function handleV9Routes({
       }
     }
 
-    // Update mock & mock_results deterministically from verified question outcomes
+    // Update mock & mock_results deterministically using exact Postgres schema columns
     await db.update('mocks', `id=eq.${encodeURIComponent(mockId)}`, {
       total_questions: scored.summary.total_questions,
-      attempted: scored.summary.attempted,
-      correct: scored.summary.correct,
-      wrong: scored.summary.wrong,
-      skipped: scored.summary.skipped,
+      total_attempted: scored.summary.attempted,
+      total_correct: scored.summary.correct,
+      total_wrong: scored.summary.wrong,
+      total_unattempted: scored.summary.skipped,
+      negative_marks: Number((scored.summary.wrong * Number(marking.wrong || 0.25)).toFixed(2)),
       net_score: scored.summary.net_score,
       max_marks: scored.summary.max_marks,
       accuracy: scored.summary.accuracy,
-      attempt_rate: scored.summary.attempt_rate
+      attempt_rate: scored.summary.attempt_rate,
+      updated_at: new Date().toISOString()
     });
 
     await db.remove('mock_results', `mock_id=eq.${encodeURIComponent(mockId)}`).catch(() => {});
@@ -460,10 +463,11 @@ export async function handleV9Routes({
         attempted: s.attempted,
         correct: s.correct,
         wrong: s.wrong,
-        skipped: s.skipped,
-        net_score: s.net_score,
+        unattempted: s.skipped,
+        marks: s.net_score,
         max_marks: s.max_marks,
         accuracy: s.accuracy,
+        attempt_rate: s.total_questions > 0 ? Number(((s.attempted / s.total_questions) * 100).toFixed(1)) : 0,
         time_minutes: s.time_minutes
       });
     }
@@ -560,14 +564,16 @@ export async function handleV9Routes({
 
     await db.update('mocks', `id=eq.${encodeURIComponent(mockId)}`, {
       total_questions: rescored.summary.total_questions,
-      attempted: rescored.summary.attempted,
-      correct: rescored.summary.correct,
-      wrong: rescored.summary.wrong,
-      skipped: rescored.summary.skipped,
+      total_attempted: rescored.summary.attempted,
+      total_correct: rescored.summary.correct,
+      total_wrong: rescored.summary.wrong,
+      total_unattempted: rescored.summary.skipped,
+      negative_marks: Number((rescored.summary.wrong * Number(marking.wrong || 0.25)).toFixed(2)),
       net_score: rescored.summary.net_score,
       max_marks: rescored.summary.max_marks,
       accuracy: rescored.summary.accuracy,
-      attempt_rate: rescored.summary.attempt_rate
+      attempt_rate: rescored.summary.attempt_rate,
+      updated_at: new Date().toISOString()
     });
 
     await db.remove('mock_results', `mock_id=eq.${encodeURIComponent(mockId)}`).catch(() => {});
@@ -580,10 +586,11 @@ export async function handleV9Routes({
         attempted: s.attempted,
         correct: s.correct,
         wrong: s.wrong,
-        skipped: s.skipped,
-        net_score: s.net_score,
+        unattempted: s.skipped,
+        marks: s.net_score,
         max_marks: s.max_marks,
         accuracy: s.accuracy,
+        attempt_rate: s.total_questions > 0 ? Number(((s.attempted / s.total_questions) * 100).toFixed(1)) : 0,
         time_minutes: s.time_minutes
       });
     }
@@ -599,31 +606,121 @@ export async function handleV9Routes({
   }
 
   // =========================================================================
-  // 2. PRACTICE LAB (Original 5-Section Sets + OpenRouter Generator + Submit)
+  // 2. PRACTICE LAB (100% Live Weakness-Targeted ~450-Word Generator + Submit)
   // =========================================================================
+  async function loadWeaknessAndAntiRepeatContext() {
+    const [qLogs, eLogs, fpRows, recentEvents] = await Promise.all([
+      db.select('question_logs', 'order=created_at.desc&limit=500').catch(() => []),
+      db.select('error_logs', 'order=error_date.desc&limit=200').catch(() => []),
+      db.select('practice_fingerprints', 'order=created_at.desc&limit=40').catch(() => []),
+      db.select('learning_events', 'event_type=eq.practice_generated&order=created_at.desc&limit=40').catch(() => [])
+    ]);
+
+    const skillMap = computeSkillMasteryMap(qLogs || []);
+    const weakSkills = skillMap
+      .filter((s) => s.evidence_count >= 2 && s.estimate_pct < 78)
+      .sort((a, b) => a.estimate_pct - b.estimate_pct)
+      .slice(0, 6);
+
+    const errCounts = {};
+    for (const e of eLogs || []) {
+      if (e.status === 'Resolved') continue;
+      const key = `${normalizeSectionKey(e.section || 'general')}::${e.primary_error_code || 'NOT_SURE'}`;
+      errCounts[key] = (errCounts[key] || 0) + Number(e.occurrence_count || 1);
+    }
+    const topMistakes = Object.entries(errCounts)
+      .map(([k, count]) => {
+        const [sec, code] = k.split('::');
+        return { section: sec, error_code: code, count };
+      })
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5);
+
+    const seenThemes = new Set();
+    const seenHashes = new Set();
+    for (const fp of fpRows || []) {
+      if (fp.theme_topic) seenThemes.add(String(fp.theme_topic).trim());
+      if (fp.title) seenThemes.add(String(fp.title).trim());
+      if (fp.passage_hash) seenHashes.add(String(fp.passage_hash).trim());
+    }
+    for (const ev of recentEvents || []) {
+      if (ev.payload?.theme_topic) seenThemes.add(String(ev.payload.theme_topic).trim());
+      if (ev.payload?.set_title) seenThemes.add(String(ev.payload.set_title).trim());
+      if (ev.payload?.passage_hash) seenHashes.add(String(ev.payload.passage_hash).trim());
+    }
+
+    return {
+      weakSkills,
+      topMistakes,
+      seenThemes: [...seenThemes].slice(0, 35),
+      seenHashes
+    };
+  }
+
   if (pathname === '/api/practice/sets' && method === 'GET') {
+    const ctx = await loadWeaknessAndAntiRepeatContext();
     return sendJson(res, 200, {
-      sets: Object.values(ORIGINAL_PRACTICE_SETS),
+      sets: [],
+      live_only: true,
+      weakness_targets: ctx.weakSkills,
+      top_mistakes: ctx.topMistakes,
+      recent_themes: ctx.seenThemes.slice(0, 12),
       skill_taxonomy: SKILL_TAXONOMY
     });
   }
 
   if (pathname === '/api/practice/generate' && method === 'POST') {
     const body = await parseBody(req);
-    const section = normalizeSectionKey(body.section || 'legal');
-    const skillKey = body.skill_key && SKILL_MAP[body.skill_key] ? body.skill_key : null;
-    const difficulty = ['easy', 'standard', 'advanced'].includes(body.difficulty) ? body.difficulty : 'standard';
-    const count = clampInt(body.count ?? 3, 2, 5);
+    const liveCtx = await loadWeaknessAndAntiRepeatContext();
+
+    let section = body.section ? normalizeSectionKey(body.section) : '';
+    let skillKey = body.skill_key && SKILL_MAP[body.skill_key] ? body.skill_key : null;
+
+    // Auto-select weakest skill & section if requested or unspecified
+    if (!section || body.auto_target) {
+      if (liveCtx.weakSkills.length > 0 && !section) {
+        section = liveCtx.weakSkills[0].section;
+        skillKey = skillKey || liveCtx.weakSkills[0].skill_key;
+      } else if (liveCtx.weakSkills.length > 0 && !skillKey) {
+        const matchSec = liveCtx.weakSkills.find((w) => w.section === section);
+        if (matchSec) skillKey = matchSec.skill_key;
+      }
+    }
+    if (!section || section === 'general') section = 'legal';
+
+    const rawDiff = String(body.difficulty || 'hard').toLowerCase();
+    const difficulty = ['easy', 'standard', 'hard', 'advanced'].includes(rawDiff) ? rawDiff : 'hard';
+    const isReadingSection = ['english', 'legal', 'logical'].includes(section);
+    const count = clampInt(body.count ?? 5, 3, 6);
     const sectionSkills = SKILL_TAXONOMY.filter((s) => s.section === section);
     const targetSkill = skillKey ? SKILL_MAP[skillKey] : sectionSkills[0];
+
+    const passageRule = isReadingSection
+      ? 'STRICT WORD COUNT: 420 to 480 words (aim right around 450 words). Authentic CLAT UG reading passage depth with 4-5 clear paragraphs, real nuance, competing viewpoints/principles, and zero fluff.'
+      : section === 'qt'
+        ? 'Self-contained Quantitative Techniques caselet (140-220 words) with realistic multi-variable tabular/percentage/ratio data and clean multi-step calculations.'
+        : 'Self-contained Current Affairs & GK passage (260-340 words) grounded in verifiable constitutional/institutional/public-policy context with zero fabricated statistics.';
+
+    const weaknessSummary = [
+      liveCtx.weakSkills.length
+        ? `Student weak skills: ${liveCtx.weakSkills.map((w) => `${w.skill_label} (${w.estimate_pct}%)`).join(', ')}`
+        : 'Student is building baseline performance — test core CLAT reasoning rigor.',
+      liveCtx.topMistakes.length
+        ? `Recurring mistake patterns: ${liveCtx.topMistakes.map((m) => `${m.section.toUpperCase()} ${m.error_code} (${m.count}x)`).join(', ')}`
+        : '',
+      body.focus_note ? `Today's timetable focus: ${cleanText(body.focus_note, 220)}` : ''
+    ].filter(Boolean).join(' | ');
 
     const userMsg = [
       `SECTION: ${section}`,
       `SKILL_AND_SUBSKILL: ${targetSkill?.key || section} (${targetSkill?.label || section})`,
-      `DIFFICULTY: ${difficulty}`,
+      `DIFFICULTY: ${difficulty === 'hard' ? 'hard (CLAT top-ranker level)' : difficulty}`,
       `QUESTION_COUNT: ${count}`,
-      `PASSAGE_CONSTRAINTS: 100% original CLAT-style passage, 140-220 words, completely self-contained.`,
-      `QUESTION_CONSTRAINTS: 4 distinct options (A, B, C, D), single best answer, detailed explanation with KaTeX math if QT.`,
+      `LIVE_WEAKNESS_PROFILE: ${weaknessSummary}`,
+      `PASSAGE_CONSTRAINTS: ${passageRule}`,
+      `OPTION_RIGOR_CONSTRAINTS: Make all 4 options (A, B, C, D) genuinely close, plausible, and reasoning-tough using real CLAT traps (scope shift, partial truth, extreme qualifier, missing condition, reversed cause-effect). NEVER use obscure dictionary words or cheap trick wording — test deep comprehension and sharp elimination.`,
+      `ANTI_REPETITION_LIST (NEVER repeat or closely echo any of these previous themes/titles): ${JSON.stringify(liveCtx.seenThemes)}`,
+      `UNIQUENESS_SEED: ${todayIso}-${Date.now().toString(36)}`,
       `ALLOWED_SKILL_TAXONOMY: ${JSON.stringify(sectionSkills.map((s) => ({ key: s.key, label: s.label })))}`
     ].join('\n');
 
@@ -634,24 +731,52 @@ export async function handleV9Routes({
       userId: auth.userId || auth.profile?.user_id || '',
       db,
       context: { section, skill_key: targetSkill?.key || null, difficulty },
-      maxTokens: 1800,
-      temperature: 0.4
+      maxTokens: 3400,
+      temperature: 0.55,
+      timeoutMs: 42000,
+      deadlineMs: requestDeadlineMs
     });
 
     if (aiRes.ok && aiRes.data && aiRes.data.passage && Array.isArray(aiRes.data.items) && aiRes.data.items.length >= 1) {
       const validQs = aiRes.data.items.filter((q) => q.ready_for_student !== false);
       if (validQs.length >= 1) {
+        const passageText = String(aiRes.data.passage).trim();
+        const wordCount = passageText.split(/\s+/).filter(Boolean).length;
+        const passageHash = crypto.createHash('sha256').update(passageText.toLowerCase().replace(/\s+/g, ' ')).digest('hex');
+        const setTitle = cleanText(aiRes.data.set_title || `${section.toUpperCase()} Targeted Practice`, 120);
+        const themeTopic = cleanText(aiRes.data.theme_topic || setTitle, 140);
+
+        // Save fingerprint to prevent future repeats
+        await db.insert('practice_fingerprints', {
+          section,
+          skill_key: targetSkill?.key || null,
+          theme_topic: themeTopic,
+          title: setTitle,
+          passage_hash: passageHash,
+          word_count: wordCount,
+          created_date: todayIso
+        }).catch(() => {});
+
+        await db.insert('learning_events', {
+          event_type: 'practice_generated',
+          source_entity_type: 'practice_set',
+          provenance: 'practice_lab',
+          payload: { section, skill_key: targetSkill?.key || null, theme_topic: themeTopic, set_title: setTitle, passage_hash: passageHash, word_count: wordCount }
+        }).catch(() => {});
+
         return sendJson(res, 200, {
           generated: true,
           healed: aiRes.healed,
-          model: aiRes.model,
-          key_slot: aiRes.key_slot,
           set: {
-            id: `gen_${Date.now()}`,
-            title: cleanText(aiRes.data.set_title || `AI Practice Set (${section.toUpperCase()})`, 120),
+            id: `live_${Date.now()}`,
+            title: setTitle,
+            theme_topic: themeTopic,
             section,
-            suggested_minutes: Math.max(4, validQs.length * 2),
-            passage: String(aiRes.data.passage).trim(),
+            difficulty,
+            word_count: wordCount,
+            suggested_minutes: Math.max(6, Math.round(validQs.length * 1.6 + (isReadingSection ? 3 : 1))),
+            targeted_skill: targetSkill?.label || section.toUpperCase(),
+            passage: passageText,
             questions: validQs.map((q, i) => {
               const optsObj = {};
               for (const o of q.options || []) {
@@ -677,11 +802,12 @@ export async function handleV9Routes({
       }
     }
 
-    const fallbackSet = ORIGINAL_PRACTICE_SETS[section] || ORIGINAL_PRACTICE_SETS.legal;
     return sendJson(res, 200, {
       generated: false,
-      fallback_reason: aiRes.reason || 'Add free OpenRouter API keys in Settings to generate unlimited custom sets.',
-      set: fallbackSet
+      fallback_reason: openRouterKeys.length
+        ? 'Study AI is temporarily busy. Tap Generate again in a few seconds for a fresh passage.'
+        : 'Add your free Study AI keys in Settings to generate live 450-word passages.',
+      set: null
     });
   }
 
@@ -703,19 +829,22 @@ export async function handleV9Routes({
     const section = normalizeSectionKey(body.section || scored.rows[0]?.section || 'general');
     const durationMin = Math.max(1, Math.round((Number(body.total_time_seconds || scored.summary.total_time_seconds || 300)) / 60));
 
-    // Create study session
+    // Create study session using exact Postgres schema columns
     const sIns = await db.insert('study_sessions', {
       log_date: todayIso,
+      entry_mode: 'standard',
       session_label: setTitle,
+      count_unit: 'questions_attempted',
+      section_counts: { [section]: scored.summary.verified_questions },
       total_questions: scored.summary.verified_questions,
-      total_correct: scored.summary.correct,
+      correct_count: scored.summary.correct,
+      wrong_count: scored.summary.wrong,
       duration_minutes: durationMin,
-      metadata: {
-        source: 'practice_lab',
-        section,
-        marking_scheme: marking,
-        accuracy: scored.summary.accuracy
-      }
+      source_provider: 'Practice Lab',
+      topic: cleanText(body.skill_key || section, 120),
+      difficulty: cleanText(body.difficulty || 'hard', 20),
+      notes: `Accuracy: ${scored.summary.accuracy}% · Net: ${scored.summary.net_score}/${scored.summary.max_marks}`,
+      self_reported: false
     });
     const sessionRow = Array.isArray(sIns) ? sIns[0] : sIns;
 
@@ -908,13 +1037,15 @@ export async function handleV9Routes({
       db,
       context: { locked_test_mode: lockedTestMode, section, mode },
       maxTokens: 1500,
-      temperature: 0.3
+      temperature: 0.3,
+      timeoutMs: 36000,
+      deadlineMs: requestDeadlineMs
     });
 
     const orRes = { ok: aiRes.ok, model: aiRes.model, keySlot: aiRes.key_slot, error: aiRes.reason };
     const content = aiRes.ok
       ? aiRes.markdown
-      : `### AI Tutor (Offline Guided Mode)\n\n**Source Facts / Prompt:** ${prompt}\n\n**Guided Strategy (${mode} · ${depth}):**\n1. Identify the core principle, premise, or numerical relationship stated directly in the passage.\n2. Separate what is explicitly stated (**Source Fact**) from what must be inferred (**Inference**).\n3. Eliminate options that introduce outside assumptions, extreme wording, or reverse causation.\n\n> *Note: ${aiRes.reason || 'Add up to 7 free OpenRouter API keys in Settings to activate live `nvidia/nemotron-3-ultra-550b-a55b:free` tutoring.'}*`;
+      : `### Study Helper (Quick Guide)\n\n**Your Question:** ${prompt}\n\n**Step-by-Step Approach:**\n1. Find the exact rule, main idea, or numbers stated directly in the passage.\n2. Separate facts given in the passage from outside assumptions.\n3. Eliminate options that are too extreme, only half-true, or flip cause and effect.\n\n> *Note: ${openRouterKeys.length ? 'Live Study AI was temporarily busy. Try again in a few seconds.' : 'Add your free Study AI keys in Settings to unlock full live explanations.'}*`;
 
     const entry = {
       id: `tutor_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -924,7 +1055,7 @@ export async function handleV9Routes({
       locked_test_mode: lockedTestMode,
       prompt,
       response: content,
-      model: orRes.ok ? orRes.model : 'Deterministic Tutor Guide',
+      model: orRes.ok ? 'Live Study AI' : 'Quick Guide',
       key_slot: orRes.keySlot || null,
       cited_source: citedSource,
       created_at: new Date().toISOString()
@@ -1239,7 +1370,9 @@ Return ONLY valid JSON:
       db,
       context: { material_id: mat.id },
       maxTokens: 1300,
-      temperature: 0.2
+      temperature: 0.2,
+      timeoutMs: 36000,
+      deadlineMs: requestDeadlineMs
     });
     const orRes = { ok: aiRes.ok, model: aiRes.model, keySlot: aiRes.key_slot };
     const citations = topChunks.map((c) => ({ document: mat.title, page: c.page }));
@@ -1247,12 +1380,12 @@ Return ONLY valid JSON:
       ? aiRes.markdown
       : `### Matching Excerpts from ${mat.title}\n\n${topChunks
           .map((c) => `**Page ${c.page}:**\n> ${String(c.content).slice(0, 320)}...`)
-          .join('\n\n')}\n\n*Add free OpenRouter API keys in Settings to synthesize grounded answers with \`${OPENROUTER_MODEL}\`.*`;
+          .join('\n\n')}\n\n*Add your free Study AI keys in Settings to get full page-cited answers from your notes.*`;
 
     return sendJson(res, 200, {
       answer,
       citations,
-      model: orRes.ok ? orRes.model : 'Direct Excerpt Search',
+      model: orRes.ok ? 'Live Study AI' : 'Direct Excerpt Search',
       key_slot: orRes.keySlot || null
     });
   }
@@ -1388,7 +1521,7 @@ Return ONLY valid JSON:
         status: 'insufficient_evidence',
         question_ref: body.question_ref || null,
         section,
-        diagnosis_candidates: [{ error_code: 'NOT_SURE', root_cause: 'Not sure', evidence: 'OpenRouter offline — choose your error tag manually.', confidence: 0.3, is_confirmed: false }],
+        diagnosis_candidates: [{ error_code: 'NOT_SURE', root_cause: 'Not sure', evidence: 'Study AI is currently offline — choose your mistake reason manually.', confidence: 0.3, is_confirmed: false }],
         student_confirmation_required: true,
         recommended_learning_action: 'Review the passage line that justifies the correct option and select an error code.',
         fallback: true
@@ -1431,7 +1564,7 @@ Return ONLY valid JSON:
     if (!aiRes.ok) {
       return sendJson(res, 200, {
         status: 'answered',
-        markdown: `### Preparation Snapshot (Offline Mode)\n\n- **Logged Questions:** ${snapshot.question_logs_count}\n- **Logged Mocks:** ${snapshot.mocks_count}\n- **Due Revisions Today:** ${snapshot.due_revisions_count}\n\n*Add free OpenRouter API keys in Settings to unlock live Preparation Twin coaching.*`,
+        markdown: `### Preparation Snapshot (Offline Mode)\n\n- **Logged Questions:** ${snapshot.question_logs_count}\n- **Logged Mocks:** ${snapshot.mocks_count}\n- **Due Revisions Today:** ${snapshot.due_revisions_count}\n\n*Add your free Study AI keys in Settings to unlock live study coaching.*`,
         fallback: true
       });
     }

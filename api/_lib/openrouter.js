@@ -111,7 +111,8 @@ export async function callOpenRouterSmart({
   redis = null,
   temperature = 0.35,
   maxTokens = 1400,
-  deadlineMs = Date.now() + 8500,
+  timeoutMs = 24000,
+  deadlineMs = Date.now() + timeoutMs,
   fetchImpl = globalThis.fetch
 }) {
   const ranked = await rankOpenRouterKeys(keys, redis);
@@ -135,7 +136,8 @@ export async function callOpenRouterSmart({
 
     attemptedSlots.push(candidate.index + 1);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), Math.min(5500, remaining - 300));
+    const perTryMs = Math.max(4000, Math.min(22000, remaining - 400));
+    const timeout = setTimeout(() => controller.abort(), perTryMs);
 
     try {
       const res = await fetchImpl(OPENROUTER_API_URL, {
@@ -150,7 +152,9 @@ export async function callOpenRouterSmart({
           model: OPENROUTER_MODEL,
           messages,
           temperature,
-          max_tokens: maxTokens
+          max_tokens: maxTokens,
+          include_reasoning: false,
+          reasoning: { effort: "low", exclude: true }
         }),
         signal: controller.signal
       });

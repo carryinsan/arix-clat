@@ -50,7 +50,7 @@ const ROUTES = {
   mocks: { title: 'Mock & Answer Import Centre', render: renderMocks },
   revision: { title: 'Spaced Repetition Revision', render: renderRevision },
   'current-affairs': { title: 'Current Affairs Command Centre', render: renderCurrentAffairs },
-  tutor: { title: 'AI Tutor (OpenRouter)', render: renderTutor },
+  tutor: { title: 'AI Study Helper', render: renderTutor },
   analytics: { title: 'Smart Analytics & Skill Map', render: renderAnalytics },
   library: { title: 'Study Library', render: renderLibrary },
   errors: { title: 'Mistake Tracker', render: renderErrors },
@@ -81,6 +81,19 @@ const app = {
     if (appState) renderCurrentView();
   },
 
+  pendingLiveTask: null,
+
+  launchLiveTask(taskConfig) {
+    this.pendingLiveTask = taskConfig || null;
+    this.navigate((taskConfig && taskConfig.view) || 'practice-lab');
+  },
+
+  consumePendingLiveTask() {
+    const task = this.pendingLiveTask;
+    this.pendingLiveTask = null;
+    return task;
+  },
+
   async refreshState(rerender = true, { fresh = false } = {}) {
     try {
       const endpoint = fresh ? '/api/bootstrap?fresh=1' : '/api/bootstrap';
@@ -105,7 +118,7 @@ const app = {
         <div class="glass-card" style="max-width:620px;margin:40px auto;">
           <h2 style="margin-bottom:8px;">Backend Initialization Required</h2>
           <p class="muted small" style="margin-bottom:12px;">${esc(err.message)}</p>
-          <p class="small">Paste and run <code>supabase_v7_patch.sql</code> (or <code>supabase_schema.sql</code>) once in your Supabase SQL Editor to grant <code>service_role</code> privileges and initialize multi-user isolation, then click Retry.</p>
+          <p class="small">Paste and run <code>supabase_v9_patch.sql</code> (or <code>supabase_schema.sql</code>) once in your Supabase SQL Editor to grant <code>service_role</code> privileges and initialize multi-user isolation, then click Retry.</p>
           <button class="btn btn-primary" style="margin-top:14px;" onclick="location.reload()">Retry Connection</button>
         </div>`;
     }

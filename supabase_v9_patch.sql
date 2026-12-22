@@ -34,6 +34,8 @@ ALTER TABLE public.question_logs ADD COLUMN IF NOT EXISTS diagnosis_json JSONB N
 ALTER TABLE public.question_logs ADD COLUMN IF NOT EXISTS diagnosis_version TEXT DEFAULT '';
 ALTER TABLE public.question_logs ADD COLUMN IF NOT EXISTS idempotency_key TEXT DEFAULT NULL;
 ALTER TABLE public.question_logs ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE public.question_logs DROP CONSTRAINT IF EXISTS question_logs_outcome_check;
+ALTER TABLE public.question_logs ADD CONSTRAINT question_logs_outcome_check CHECK (outcome IN ('correct', 'wrong', 'skipped', 'pending'));
 
 -- 2. USER SKILL MASTERY (Evidence-Aware Bayesian Skill Profile)
 CREATE TABLE IF NOT EXISTS public.user_skill_mastery (
@@ -222,6 +224,22 @@ CREATE TABLE IF NOT EXISTS public.ai_prep_runs (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+
+-- 12. PRACTICE FINGERPRINTS (Anti-Repetition Ledger — Never Repeat a Passage or Theme)
+CREATE TABLE IF NOT EXISTS public.practice_fingerprints (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  section TEXT NOT NULL,
+  skill_key TEXT DEFAULT NULL,
+  theme_topic TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  passage_hash TEXT NOT NULL,
+  word_count INTEGER NOT NULL DEFAULT 0,
+  created_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(user_id, passage_hash)
+);
+
 -- INDEXES
 CREATE INDEX IF NOT EXISTS idx_question_logs_user_mock ON public.question_logs(user_id, mock_id);
 CREATE INDEX IF NOT EXISTS idx_question_logs_user_skill ON public.question_logs(user_id, skill_key);
@@ -235,6 +253,7 @@ CREATE INDEX IF NOT EXISTS idx_learning_events_user_time ON public.learning_even
 CREATE INDEX IF NOT EXISTS idx_study_materials_user ON public.study_materials(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_current_affairs_user ON public.current_affairs_items(user_id, published_date DESC);
 CREATE INDEX IF NOT EXISTS idx_ai_prep_runs_user_time ON public.ai_prep_runs(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_practice_fingerprints_user ON public.practice_fingerprints(user_id, created_at DESC);
 
 -- RLS & EXPLICIT SERVER-ONLY service_role GRANTS (ZERO HTTP 403)
 ALTER TABLE public.user_skill_mastery ENABLE ROW LEVEL SECURITY;
@@ -247,6 +266,7 @@ ALTER TABLE public.learning_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.study_materials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.current_affairs_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ai_prep_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.practice_fingerprints ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated;

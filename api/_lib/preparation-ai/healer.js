@@ -512,6 +512,8 @@ export function normalizeRoleOutput(role, parsed, rawText, context = {}) {
     const normalized = {
       status: cleanItems.length ? 'generated' : coerceEnum(d.status, ['generated', 'needs_context', 'generation_failed'], 'generation_failed'),
       set_title: String(d.set_title || d.title || 'AI Targeted CLAT Drill').slice(0, 140),
+      theme_topic: String(d.theme_topic || d.set_title || d.title || 'General Analytical Theme').slice(0, 120),
+      word_count: String(d.passage || '').trim().split(/\s+/).filter(Boolean).length,
       section: String(d.section || context.section || 'legal'),
       target_skill: validSkillOrNull(d.target_skill) || validSkillOrNull(context.skill_key) || null,
       difficulty: coerceEnum(d.difficulty, ['easy', 'standard', 'moderate', 'hard'], context.difficulty || 'standard'),

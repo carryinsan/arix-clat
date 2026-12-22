@@ -107,7 +107,8 @@ const USER_SCOPED_TABLES = new Set([
   'learning_events',
   'study_materials',
   'current_affairs_items',
-  'ai_prep_runs'
+  'ai_prep_runs',
+  'practice_fingerprints'
 ]);
 
 const USER_SCOPED_UPSERT_TABLES = new Set([

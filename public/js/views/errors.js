@@ -53,7 +53,7 @@ export function renderErrors(root, state, app) {
         <!-- 2-Tap Error Entry -->
         <div class="glass-card glow">
           <div class="section-heading">
-            <span>Log Mistake (132-Code Hierarchical Taxonomy)</span>
+            <span>Log a Mistake</span>
             <span class="badge badge-purple">Observable Error ≠ Root Cause</span>
           </div>
           <form id="error-form" class="stack">

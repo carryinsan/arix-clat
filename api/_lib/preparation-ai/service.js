@@ -19,7 +19,8 @@ export async function runPreparationAI({
   context = {},
   maxTokens = 1600,
   temperature = 0.25,
-  timeoutMs = 20000
+  timeoutMs = 24000,
+  deadlineMs = null
 }) {
   const startedAt = Date.now();
   const systemPrompt = buildRoleSystemPrompt(role);
@@ -33,7 +34,8 @@ export async function runPreparationAI({
     ],
     maxTokens,
     temperature,
-    timeoutMs
+    timeoutMs,
+    deadlineMs: deadlineMs || (Date.now() + timeoutMs)
   });
 
   const latencyMs = Date.now() - startedAt;

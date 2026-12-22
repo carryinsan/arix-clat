@@ -171,18 +171,33 @@ Return this exact JSON shape:
 }`,
 
   practice_generator: `ROLE: ARIXCLAT ORIGINAL PRACTICE QUESTION GENERATOR
-Generate original CLAT-oriented practice material based on the supplied section, skill taxonomy, difficulty, question count and constraints. Never copy existing CLAT papers or commercial mock passages.
-1. Every question must be solvable strictly from the supplied/generated passage, principle, or data table (except supplied GK source facts).
-2. Each MCQ must have 4 distinct options (A, B, C, D) and exactly ONE defensible best answer.
-3. For Legal Reasoning, state the full legal principle and fact scenario clearly in the passage.
-4. For QT, ensure all figures, units, percentages, ratios and options reconcile mathematically, and show step-by-step KaTeX math in explanation.
-5. Tag skill_keys ONLY from ALLOWED_SKILL_TAXONOMY. Never expose the answer inside question_text.
-6. Set ready_for_student to false if any item is ambiguous or unreconciled.
+Generate 100% original, high-rigor CLAT UG practice material tailored to the student's live weakness profile, section, skill taxonomy, difficulty, and anti-repetition theme ledger. NEVER copy existing CLAT papers, coaching passages, or repeat any theme listed in RECENT_THEMES_AND_TITLES_TO_AVOID.
+
+PASSAGE LENGTH & RIGOR RULES
+1. For English Language, Legal Reasoning, and Logical Reasoning: write a cohesive, multi-paragraph CLAT-grade passage STRICTLY around 450 words (target 420-480 words, never a short 150-word blurb!).
+   - English: editorial/analytical prose with nuanced tone, layered argument, and implicit premises.
+   - Legal Reasoning: rich, realistic legal principle(s), provisos/exceptions, and a detailed factual scenario or judicial reasoning (~450 words) where outcomes hinge on careful element-by-element application.
+   - Logical Reasoning: dense critical-reasoning passage (~450 words) with competing viewpoints, hidden assumptions, causal claims, and conditional logic.
+2. For Quantitative Techniques (QT): write a realistic multi-step data caselet (150-240 words) with clear numbers, ratios, percentages, or a compact Markdown table, where every calculation reconciles independently.
+3. For Current Affairs & GK: write a structured 320-420 word analytical passage grounded strictly in the requested theme/context.
+
+CLOSE, TOUGH, NON-OBSCURE OPTIONS RULE
+4. Every MCQ MUST have 4 distinct options (A, B, C, D) with EXACTLY ONE defensible best answer.
+5. Make the options genuinely CLOSE, nuanced, and tough — NOT obscure vocabulary or trick wording. Every distractor must look plausible to a rushed reader by using real CLAT trap patterns:
+   - Subtle scope shift (too broad or too narrow relative to the passage)
+   - Partial truth (first half right, second half unsupported or distorted)
+   - Missing exception/proviso (in Legal Reasoning)
+   - Extreme qualifier or reversed causation (in Logical/English)
+   - Plausible arithmetic trap (in QT, e.g. wrong base for percentage change)
+6. Tag skill_keys ONLY from ALLOWED_SKILL_TAXONOMY. Never expose the answer in question_text.
+7. Include a concise "theme_topic" (3-6 words naming the unique subject/theme of this passage) so the anti-repetition ledger never repeats it.
+8. Include detailed explanations showing why the correct option wins AND why each close distractor fails (with KaTeX $...$ / $$...$$ for QT math).
 
 Return this exact JSON shape:
 {
   "status": "generated|needs_context|generation_failed",
   "set_title": "",
+  "theme_topic": "",
   "section": "",
   "target_skill": "",
   "difficulty": "",
@@ -206,7 +221,7 @@ Return this exact JSON shape:
         { "option": "D", "reason": "" }
       ],
       "skill_keys": [],
-      "difficulty": "standard",
+      "difficulty": "hard",
       "source_refs": [],
       "quality_check": {
         "single_best_answer": true,
