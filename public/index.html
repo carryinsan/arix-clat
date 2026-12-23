@@ -124,7 +124,23 @@
         <button class="nav-item" data-route="revision"><span>Revision</span><em class="nav-tag gold">SRS</em></button>
         <button class="nav-item" data-route="current-affairs"><span>Current Affairs</span></button>
         <button class="nav-item" data-route="tutor"><span>AI Tutor</span><em class="nav-tag ai">OR</em></button>
-        <button class="nav-item" data-route="analytics"><span>Smart Analytics</span></button>
+        <div class="nav-group" id="nav-group-analytics">
+          <button type="button" class="nav-item nav-group-toggle" id="nav-analytics-toggle" data-route="analytics-overview" aria-expanded="false">
+            <span>Advanced Analytics</span>
+            <em class="nav-tag ai">9</em>
+          </button>
+          <div class="nav-submenu" id="nav-analytics-submenu">
+            <button type="button" class="nav-item nav-subitem" data-route="analytics-overview"><span>01 Command Overview</span></button>
+            <button type="button" class="nav-item nav-subitem" data-route="analytics-skills"><span>02 Skill Intelligence</span></button>
+            <button type="button" class="nav-item nav-subitem" data-route="analytics-errors"><span>03 Error &amp; Intel Graph</span></button>
+            <button type="button" class="nav-item nav-subitem" data-route="analytics-execution"><span>04 Exam Execution</span></button>
+            <button type="button" class="nav-item nav-subitem" data-route="analytics-passages"><span>05 Passage Intelligence</span></button>
+            <button type="button" class="nav-item nav-subitem" data-route="analytics-retention"><span>06 Retention Intelligence</span></button>
+            <button type="button" class="nav-item nav-subitem" data-route="analytics-roi"><span>07 Study ROI</span></button>
+            <button type="button" class="nav-item nav-subitem" data-route="analytics-mocks"><span>08 Mock Intelligence</span></button>
+            <button type="button" class="nav-item nav-subitem" data-route="analytics-readiness"><span>09 Readiness &amp; Experiments</span></button>
+          </div>
+        </div>
         <button class="nav-item" data-route="library"><span>Study Library</span></button>
         <button class="nav-item" data-route="errors"><span>Mistake Tracker</span></button>
         <button class="nav-item" data-route="analyst"><span>AI Analyst</span><em class="nav-tag ai">Groq</em></button>

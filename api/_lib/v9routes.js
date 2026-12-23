@@ -41,7 +41,7 @@ function parseCsvAnswerRows(csvText = '') {
     const skillKey = cols[5] && SKILL_MAP[cols[5]] ? cols[5] : null;
     const confidence = ['high', 'medium', 'low'].includes(String(cols[6] || '').toLowerCase())
       ? String(cols[6]).toLowerCase()
-      : 'medium';
+      : null;
     const validKey = ['A', 'B', 'C', 'D'].includes(correct);
     rows.push({
       question_number: qNo,
@@ -254,7 +254,7 @@ export async function handleV9Routes({
           skill_key: r.skill_key && SKILL_MAP[r.skill_key] ? r.skill_key : null,
           confidence_level: ['high', 'medium', 'low'].includes(String(r.confidence_level || '').toLowerCase())
             ? String(r.confidence_level).toLowerCase()
-            : 'medium',
+            : null,
           notes: cleanText(r.notes || '', 300)
         };
       });
@@ -536,7 +536,7 @@ export async function handleV9Routes({
       answer_key_status: keyStatus,
       outcome,
       skill_key: body.skill_key !== undefined ? (SKILL_MAP[body.skill_key] ? body.skill_key : null) : existing.skill_key,
-      confidence_level: body.confidence_level || existing.confidence_level || 'medium',
+      confidence_level: body.confidence_level ?? existing.confidence_level ?? null,
       primary_error_code: outcome === 'wrong' ? (body.primary_error_code || existing.primary_error_code || 'NOT_SURE') : null,
       secondary_error_code: outcome === 'wrong' ? (body.secondary_error_code ?? existing.secondary_error_code ?? null) : null,
       root_cause: outcome === 'wrong' ? (body.root_cause || existing.root_cause || 'Not sure') : null,

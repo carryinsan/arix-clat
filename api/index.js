@@ -27,6 +27,7 @@ import { ERROR_TAXONOMY, ERROR_FAMILIES, ROOT_CAUSES, ERROR_STATUS_FLOW } from '
 import { SKILL_TAXONOMY } from './_lib/skills.js';
 import { sanitizeOpenRouterKeys, maskOpenRouterKeys, MAX_OPENROUTER_KEYS, OPENROUTER_MODEL } from './_lib/openrouter.js';
 import { computeV9AdvancedAnalytics, buildAdaptiveDailyPlan } from './_lib/v9engine.js';
+import { computeTier1Analytics } from './_lib/analytics_v10.js';
 import { handleV9Routes } from './_lib/v9routes.js';
 import {
   validateSessionInput,
@@ -108,7 +109,9 @@ const USER_SCOPED_TABLES = new Set([
   'study_materials',
   'current_affairs_items',
   'ai_prep_runs',
-  'practice_fingerprints'
+  'practice_fingerprints',
+  'analytics_interventions',
+  'study_timer_sessions'
 ]);
 
 const USER_SCOPED_UPSERT_TABLES = new Set([
@@ -118,7 +121,8 @@ const USER_SCOPED_UPSERT_TABLES = new Set([
   'missions',
   'rewards',
   'user_skill_mastery',
-  'preparation_plans'
+  'preparation_plans',
+  'practice_fingerprints'
 ]);
 
 function scopeAppStateQuery(query, userId) {
@@ -618,7 +622,13 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       revisionItems,
       currentAffairs,
       studyMaterials,
-      learningEvents
+      learningEvents,
+      revisionReviews,
+      preparationTasks,
+      errorOccurrences,
+      practiceFingerprints,
+      analyticsInterventions,
+      studyTimerSessions
     ] = await Promise.all([
       getPrimaryProfile(),
       getActiveBlueprint(),
@@ -641,7 +651,13 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       db.select('revision_items', 'state=neq.withdrawn&order=due_date.asc&limit=300').catch(() => []),
       db.select('current_affairs_items', 'order=published_date.desc,created_at.desc&limit=100').catch(() => []),
       db.select('study_materials', 'order=created_at.desc&limit=60').catch(() => []),
-      db.select('learning_events', 'order=event_time.desc&limit=60').catch(() => [])
+      db.select('learning_events', 'order=event_time.desc&limit=60').catch(() => []),
+      db.select('revision_reviews', 'order=created_at.desc&limit=1500').catch(() => []),
+      db.select('preparation_tasks', 'order=due_date.desc,created_at.desc&limit=500').catch(() => []),
+      db.select('error_occurrences', 'order=occurred_on.desc,created_at.desc&limit=1500').catch(() => []),
+      db.select('practice_fingerprints', 'order=created_at.desc&limit=500').catch(() => []),
+      db.select('analytics_interventions', 'order=created_at.desc&limit=100').catch(() => []),
+      db.select('study_timer_sessions', 'order=started_at.desc&limit=500').catch(() => [])
     ]);
     const aiHistory = Array.isArray(aiHistoryRows?.[0]?.data?.items) ? aiHistoryRows[0].data.items : [];
     const tutorHistory = Array.isArray(tutorHistoryRows?.[0]?.data?.items) ? tutorHistoryRows[0].data.items : [];
@@ -676,7 +692,7 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       consistency,
       confidence
     });
-    const weeklyDiscovery = computeWeeklyDiscovery({ mocks, errorLogs, dimensions, consistency });
+    const weeklyDiscovery = computeWeeklyDiscovery({ mocks, mockResults, errorLogs, dimensions, consistency });
     const personalRecords = computePersonalRecords({ dailyLogs, mocks, errorLogs, dimensions, consistency });
     const journeyArchive = computeJourneyArchive({ dailyLogs, mocks, errorLogs, unlockedRewards });
     const gamification = evaluateGamificationState({
@@ -813,7 +829,34 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
         personal_records: personalRecords,
         journey_archive: journeyArchive,
         question_analytics: computeV8QuestionAnalytics({ questionLogs, sessions, mocks, errorLogs, dailyLogs, blueprint }),
-        v9: v9Analytics
+        v9: v9Analytics,
+        tier1: computeTier1Analytics({
+          profile: safeProfile,
+          blueprint,
+          dailyLogs,
+          sessions,
+          mocks: mocksWithSections,
+          mockResults,
+          errorLogs,
+          questionLogs,
+          revisionItems,
+          revisionReviews,
+          preparationTasks,
+          currentAffairs,
+          practiceFingerprints,
+          timerSessions: studyTimerSessions,
+          interventions: analyticsInterventions,
+          baseDetectors: detectors,
+          twin,
+          weeklyDiscovery,
+          personalRecords,
+          journeyArchive,
+          consistency,
+          dimensions,
+          confidence,
+          v9Analytics,
+          todayIso: localTodayIso
+        })
       },
       gamification,
       taxonomy: {
@@ -1017,6 +1060,116 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
         return sendJson(res, 200, state);
       }
 
+      // 1B. TIER-1 ADVANCED ANALYTICS INVESTIGATION, INTERVENTIONS & STUDY TIMER
+      if (pathname === '/api/analytics/investigate' && method === 'POST') {
+        const body = await parseBody(req);
+        const state = await buildFullState(false);
+        const [revisionReviews, preparationTasks, practiceFingerprints, analyticsInterventions, studyTimerSessions, mockResults] = await Promise.all([
+          db.select('revision_reviews', 'order=created_at.desc&limit=1500').catch(() => []),
+          db.select('preparation_tasks', 'order=due_date.desc,created_at.desc&limit=500').catch(() => []),
+          db.select('practice_fingerprints', 'order=created_at.desc&limit=500').catch(() => []),
+          db.select('analytics_interventions', 'order=created_at.desc&limit=100').catch(() => []),
+          db.select('study_timer_sessions', 'order=started_at.desc&limit=500').catch(() => []),
+          db.select('mock_results', 'order=created_at.asc&limit=2500').catch(() => [])
+        ]);
+        const tier1 = computeTier1Analytics({
+          profile: state.profile,
+          blueprint: state.blueprint,
+          dailyLogs: state.daily_logs,
+          sessions: state.sessions,
+          mocks: state.mocks,
+          mockResults,
+          errorLogs: state.error_logs,
+          questionLogs: state.question_logs,
+          revisionItems: state.revision_items,
+          revisionReviews,
+          preparationTasks,
+          currentAffairs: state.current_affairs,
+          practiceFingerprints,
+          timerSessions: studyTimerSessions,
+          interventions: analyticsInterventions,
+          baseDetectors: state.analytics.detectors,
+          twin: state.analytics.twin,
+          weeklyDiscovery: state.analytics.weekly_discovery,
+          personalRecords: state.analytics.personal_records,
+          journeyArchive: state.analytics.journey_archive,
+          consistency: state.analytics.consistency,
+          dimensions: state.analytics.dimensions,
+          confidence: state.analytics.confidence,
+          v9Analytics: state.analytics.v9,
+          todayIso: state.local_today,
+          filters: body?.filters || body || {}
+        });
+        return sendJson(res, 200, { tier1 });
+      }
+
+      if (pathname === '/api/analytics/interventions' && method === 'GET') {
+        const rows = await db.select('analytics_interventions', 'order=created_at.desc&limit=100').catch(() => []);
+        return sendJson(res, 200, { interventions: rows });
+      }
+
+      if (pathname === '/api/analytics/interventions' && method === 'POST') {
+        const body = await parseBody(req);
+        const title = cleanText(body.title, 160);
+        if (!title) return sendJson(res, 400, { error: 'Intervention title is required.' });
+        const inserted = await db.insert('analytics_interventions', {
+          title,
+          hypothesis: cleanText(body.hypothesis || '', 400),
+          target_type: cleanText(body.target_type || 'skill', 40),
+          target_key: cleanText(body.target_key || '', 80),
+          action_plan: cleanText(body.action_plan || '', 500),
+          baseline_metric: body.baseline_metric !== undefined && body.baseline_metric !== null && body.baseline_metric !== '' ? Number(body.baseline_metric) : null,
+          baseline_sample_size: clampInt(body.baseline_sample_size ?? 0, 0, 100000),
+          target_metric: body.target_metric !== undefined && body.target_metric !== null && body.target_metric !== '' ? Number(body.target_metric) : null,
+          start_date: body.start_date || getLocalIsoDate(tz),
+          review_date: body.review_date || null,
+          status: 'active',
+          outcome_notes: cleanText(body.outcome_notes || '', 500)
+        });
+        await redis.invalidateAnalyticsCache();
+        return sendJson(res, 201, { intervention: Array.isArray(inserted) ? inserted[0] : inserted });
+      }
+
+      const ivMatch = pathname.match(/^\/api\/analytics\/interventions\/([0-9a-fA-F-]+)$/);
+      if (ivMatch && method === 'PATCH') {
+        const body = await parseBody(req);
+        const patch = { updated_at: new Date().toISOString() };
+        if (['active', 'completed', 'inconclusive', 'abandoned'].includes(body.status)) patch.status = body.status;
+        if (body.outcome_notes !== undefined) patch.outcome_notes = cleanText(body.outcome_notes, 500);
+        if (body.current_metric !== undefined && body.current_metric !== null && body.current_metric !== '') patch.current_metric = Number(body.current_metric);
+        if (body.current_sample_size !== undefined) patch.current_sample_size = clampInt(body.current_sample_size, 0, 100000);
+        const updated = await db.update('analytics_interventions', `id=eq.${ivMatch[1]}`, patch);
+        await redis.invalidateAnalyticsCache();
+        return sendJson(res, 200, { intervention: Array.isArray(updated) ? updated[0] : updated });
+      }
+      if (ivMatch && method === 'DELETE') {
+        await db.remove('analytics_interventions', `id=eq.${ivMatch[1]}`);
+        await redis.invalidateAnalyticsCache();
+        return sendJson(res, 200, { deleted: true });
+      }
+
+      if (pathname === '/api/analytics/timer-sessions' && method === 'POST') {
+        const body = await parseBody(req);
+        const durSec = clampInt(body.duration_seconds ?? 0, 1, 43200);
+        const startedIso = body.started_at || new Date(Date.now() - durSec * 1000).toISOString();
+        const endedIso = body.ended_at || new Date().toISOString();
+        const hr = (new Date(startedIso).getUTCHours() + 5 + (new Date(startedIso).getUTCMinutes() + 30 >= 60 ? 1 : 0)) % 24;
+        const bucket = hr >= 5 && hr <= 11 ? 'morning' : hr >= 12 && hr <= 16 ? 'afternoon' : hr >= 17 && hr <= 21 ? 'evening' : 'night';
+        const inserted = await db.insert('study_timer_sessions', {
+          session_date: body.session_date || getLocalIsoDate(tz),
+          section: cleanText(body.section || 'general', 40),
+          skill_key: body.skill_key ? cleanText(body.skill_key, 60) : null,
+          activity_type: cleanText(body.activity_type || 'practice', 40),
+          started_at: startedIso,
+          ended_at: endedIso,
+          duration_seconds: durSec,
+          time_of_day_bucket: ['morning', 'afternoon', 'evening', 'night'].includes(body.time_of_day_bucket) ? body.time_of_day_bucket : bucket,
+          notes: cleanText(body.notes || '', 300)
+        });
+        await redis.invalidateAnalyticsCache();
+        return sendJson(res, 201, { timer_session: Array.isArray(inserted) ? inserted[0] : inserted });
+      }
+
       // 2. DAILY PULSE SESSIONS + UNIFIED SMART QUESTION & ERROR LOGGING (V8)
       if (pathname === '/api/sessions' && method === 'POST') {
         const body = await parseBody(req);
@@ -1095,6 +1248,11 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
               primary_error_code: q.primary_error_code,
               secondary_error_code: q.secondary_error_code,
               root_cause: q.root_cause,
+              ...(q.skill_key ? { skill_key: q.skill_key } : {}),
+              ...(q.topic_key ? { topic_key: q.topic_key } : {}),
+              ...(q.difficulty_level ? { difficulty_level: q.difficulty_level } : {}),
+              ...(q.confidence_level ? { confidence_level: q.confidence_level } : {}),
+              ...(q.passage_ref ? { passage_ref: q.passage_ref } : {}),
               notes: q.notes
             });
             const qRow = Array.isArray(qInserted) ? qInserted[0] : qInserted;
@@ -1976,7 +2134,7 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
         return sendJson(res, 200, { blueprint: Array.isArray(updated) ? updated[0] : updated });
       }
 
-      // 11. COMPLETE 100% LOSSLESS FULL-ACCOUNT EXPORT & EXACT-STATE RESTORE (ALL V7/V8/V9 TABLES + CHAT HISTORIES)
+      // 11. COMPLETE 100% SCHEMA-STRICT LOSSLESS FULL-ACCOUNT EXPORT & EXACT-STATE RESTORE
       if (pathname === '/api/export' && method === 'GET') {
         const [
           profile,
@@ -2031,7 +2189,6 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           allAppState,
           errorOccs,
           qLogs,
-          aiConvos,
           skillMastery,
           revItems,
           revReviews,
@@ -2043,26 +2200,29 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           caItems,
           practiceFingerprints,
           perfMetrics,
-          aiPrepRuns
+          aiPrepRuns,
+          analyticsInterventions,
+          studyTimerSessions
         ] = await Promise.all([
           db.select('xp_transactions', 'order=created_at.asc&limit=5000').catch(() => []),
           db.select('mastery_records', 'order=created_at.asc&limit=2000').catch(() => []),
           db.select('app_state_store', 'limit=2000').catch(() => []),
           db.select('error_occurrences', 'order=created_at.asc&limit=5000').catch(() => []),
           db.select('question_logs', 'order=created_at.asc&limit=5000').catch(() => []),
-          db.select('ai_conversations', 'order=created_at.asc&limit=1000').catch(() => []),
           db.select('user_skill_mastery', 'order=updated_at.desc&limit=500').catch(() => []),
           db.select('revision_items', 'order=created_at.asc&limit=2000').catch(() => []),
-          db.select('revision_reviews', 'order=reviewed_at.asc&limit=5000').catch(() => []),
+          db.select('revision_reviews', 'order=created_at.asc&limit=5000').catch(() => []),
           db.select('preparation_plans', 'order=plan_date.desc&limit=500').catch(() => []),
           db.select('preparation_tasks', 'order=created_at.asc&limit=2000').catch(() => []),
           db.select('mock_import_jobs', 'order=created_at.desc&limit=500').catch(() => []),
-          db.select('learning_events', 'order=created_at.desc&limit=5000').catch(() => []),
+          db.select('learning_events', 'order=event_time.desc&limit=5000').catch(() => []),
           db.select('study_materials', 'order=created_at.desc&limit=500').catch(() => []),
           db.select('current_affairs_items', 'order=event_date.desc&limit=500').catch(() => []),
           db.select('practice_fingerprints', 'order=created_at.desc&limit=2000').catch(() => []),
-          db.select('performance_metrics', 'order=metric_date.desc&limit=2000').catch(() => []),
-          db.select('ai_prep_runs', 'order=created_at.desc&limit=500').catch(() => [])
+          db.select('performance_metrics', 'order=snapshot_date.desc&limit=2000').catch(() => []),
+          db.select('ai_prep_runs', 'order=created_at.desc&limit=500').catch(() => []),
+          db.select('analytics_interventions', 'order=created_at.desc&limit=500').catch(() => []),
+          db.select('study_timer_sessions', 'order=started_at.desc&limit=2000').catch(() => [])
         ]);
 
         const appStateItems = (Array.isArray(allAppState) ? allAppState : []).filter(
@@ -2093,7 +2253,6 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           app_state_items: appStateItems,
           error_occurrences: errorOccs,
           question_logs: qLogs,
-          ai_conversations: aiConvos,
           user_skill_mastery: skillMastery,
           revision_items: revItems,
           revision_reviews: revReviews,
@@ -2105,7 +2264,9 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           current_affairs_items: caItems,
           practice_fingerprints: practiceFingerprints,
           performance_metrics: perfMetrics,
-          ai_prep_runs: aiPrepRuns
+          ai_prep_runs: aiPrepRuns,
+          analytics_interventions: analyticsInterventions,
+          study_timer_sessions: studyTimerSessions
         };
 
         return sendJson(res, 200, {
@@ -2138,6 +2299,37 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           ? Date.now() + Number(body._test_deadline_ms)
           : requestDeadlineMs;
 
+        // Exact schema-verified column whitelist matching supabase_schema.sql 1-to-1
+        const SCHEMA_COLUMNS = {
+          daily_logs: ['log_date', 'section_counts', 'total_questions', 'duration_minutes', 'session_count', 'self_reported', 'metadata', 'created_at', 'updated_at'],
+          section_performance: ['period_date', 'section_key', 'attempted', 'correct', 'wrong', 'accuracy', 'duration_minutes', 'created_at'],
+          performance_metrics: ['snapshot_date', 'metrics', 'confidence_level', 'created_at'],
+          question_logs: ['session_id', 'mock_id', 'error_log_id', 'logged_date', 'section', 'source_name', 'question_number', 'outcome', 'time_seconds', 'primary_error_code', 'secondary_error_code', 'root_cause', 'notes', 'selected_option', 'correct_option', 'answer_key_status', 'source_question_ref', 'passage_ref', 'passage_text', 'question_text', 'options_json', 'topic_key', 'skill_key', 'difficulty_level', 'confidence_level', 'answer_key_source', 'response_source', 'import_job_id', 'diagnosis_status', 'diagnosis_json', 'diagnosis_version', 'idempotency_key', 'response_order', 'first_selected_option', 'passage_word_count', 'passage_read_seconds', 'created_at', 'updated_at'],
+          user_skill_mastery: ['section', 'skill_key', 'skill_label', 'estimate_pct', 'evidence_count', 'distinct_dates', 'correct_count', 'wrong_count', 'skipped_count', 'evidence_tier', 'confidence_interval', 'trend', 'last_tested_date', 'updated_at'],
+          revision_items: ['item_type', 'section', 'skill_key', 'topic_key', 'prompt', 'expected_answer', 'explanation', 'source_ref', 'source_entity_type', 'source_entity_id', 'mock_id', 'question_log_id', 'due_date', 'interval_days', 'ease_factor', 'repetitions', 'lapses', 'state', 'confidence', 'version', 'created_at', 'updated_at'],
+          revision_reviews: ['revision_item_id', 'review_date', 'recall_grade', 'time_seconds', 'was_correct', 'prev_interval_days', 'next_interval_days', 'created_at'],
+          preparation_plans: ['plan_date', 'available_minutes', 'plan_version', 'status', 'is_rest_day', 'explanation', 'metadata', 'created_at', 'updated_at'],
+          preparation_tasks: ['plan_id', 'task_type', 'section', 'target_skill', 'title', 'reason', 'priority_score', 'expected_minutes', 'due_date', 'status', 'evidence_refs', 'created_at', 'updated_at'],
+          mock_import_jobs: ['mock_id', 'import_type', 'source_name', 'parse_status', 'extraction_confidence', 'total_rows', 'verified_rows', 'pending_rows', 'parsed_rows', 'error_details', 'idempotency_token', 'created_at', 'updated_at'],
+          learning_events: ['event_type', 'source_entity_type', 'source_entity_id', 'provenance', 'idempotency_key', 'payload', 'event_time'],
+          study_materials: ['title', 'material_type', 'section', 'source_filename', 'processing_status', 'page_count', 'content_text', 'chunks_json', 'tags', 'created_at', 'updated_at'],
+          current_affairs_items: ['theme', 'headline', 'event_date', 'published_date', 'what_happened', 'why_it_matters', 'background', 'important_facts', 'connected_topics', 'source_links', 'recall_questions', 'is_updated', 'first_exposed_at', 'recall_attempts', 'recall_correct', 'revision_due_date', 'created_at', 'updated_at'],
+          practice_fingerprints: ['section', 'skill_key', 'theme_topic', 'title', 'passage_hash', 'word_count', 'created_date', 'created_at'],
+          ai_prep_runs: ['role_name', 'prompt_version', 'model_name', 'key_slot', 'output_status', 'healed', 'fallback_used', 'validation_notes', 'latency_ms', 'created_at'],
+          analytics_interventions: ['title', 'hypothesis', 'target_type', 'target_key', 'action_plan', 'baseline_metric', 'baseline_sample_size', 'target_metric', 'current_metric', 'current_sample_size', 'start_date', 'review_date', 'status', 'outcome_notes', 'created_at', 'updated_at'],
+          study_timer_sessions: ['session_date', 'section', 'skill_key', 'activity_type', 'started_at', 'ended_at', 'duration_seconds', 'time_of_day_bucket', 'notes', 'created_at']
+        };
+
+        const pickCols = (table, row) => {
+          const allowed = SCHEMA_COLUMNS[table];
+          if (!allowed || !row || typeof row !== 'object') return {};
+          const out = {};
+          for (const col of allowed) {
+            if (row[col] !== undefined) out[col] = row[col];
+          }
+          return out;
+        };
+
         let prevReceipt = null;
         if (backupId) {
           const existingReceipt = await db
@@ -2169,10 +2361,13 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           errors: Number(prevReceipt?.cursor?.errors || 0),
           error_occurrences: Number(prevReceipt?.cursor?.error_occurrences || 0)
         };
+        const sessionIdMap = new Map(Object.entries(prevReceipt?.sessionIdMap || {}));
         const mockIdMap = new Map(Object.entries(prevReceipt?.mockIdMap || {}));
         const errorIdMap = new Map(Object.entries(prevReceipt?.errorIdMap || {}));
         const revItemIdMap = new Map(Object.entries(prevReceipt?.revItemIdMap || {}));
         const planIdMap = new Map(Object.entries(prevReceipt?.planIdMap || {}));
+        const importJobIdMap = new Map(Object.entries(prevReceipt?.importJobIdMap || {}));
+        const restoreWarnings = [];
 
         const counts = {
           backup_version: data.backup_version || '9.0',
@@ -2218,17 +2413,7 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           return false;
         };
 
-        // Helper: strip server-managed identity columns so inserts succeed cleanly
-        const stripRowMeta = (row, extraDrop = []) => {
-          const out = { ...row };
-          delete out.id;
-          delete out.user_id;
-          for (const k of extraDrop) delete out[k];
-          return out;
-        };
-
         // 0. Exact-State Wipe (ONLY when replace_all: true and on initial pass)
-        // Clears user tables in FK-safe child-before-parent order while preserving login, PIN & API keys
         if (replaceAll && !completedSteps.has('wipe_before_restore')) {
           const tablesToWipeInOrder = [
             'revision_reviews',
@@ -2239,6 +2424,7 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
             'error_logs',
             'mock_results',
             'question_logs',
+            'mock_import_jobs',
             'mocks',
             'study_sessions',
             'daily_logs',
@@ -2253,33 +2439,32 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
             'monthly_reports',
             'audit_records',
             'user_skill_mastery',
-            'mock_import_jobs',
             'learning_events',
             'study_materials',
             'current_affairs_items',
             'practice_fingerprints',
             'ai_prep_runs',
-            'ai_conversations'
+            'analytics_interventions',
+            'study_timer_sessions'
           ];
           for (const tbl of tablesToWipeInOrder) {
             await db.remove(tbl, '').catch(() => {});
           }
-          // Clear user app_state_store namespaces except restore_receipts
           await db.remove('app_state_store', 'namespace=neq.restore_receipts').catch(() => {});
           completedSteps.add('wipe_before_restore');
         }
 
-        // 1. Full Profile Restoration (preserves saved API keys in metadata)
+        // 1. Full Profile Restoration (every profile column + preserves saved API keys)
         if (!completedSteps.has('profile') && data.profile && typeof data.profile === 'object') {
           const p = data.profile;
           const existingMeta = auth.profile.metadata && typeof auth.profile.metadata === 'object' ? auth.profile.metadata : {};
           const incomingMeta = p.metadata && typeof p.metadata === 'object' ? { ...p.metadata } : {};
-          // Never overwrite live secret keys with empty values from backup
           if (!incomingMeta.custom_groq_key && existingMeta.custom_groq_key) incomingMeta.custom_groq_key = existingMeta.custom_groq_key;
           if (!incomingMeta.openrouter_keys && existingMeta.openrouter_keys) incomingMeta.openrouter_keys = existingMeta.openrouter_keys;
           const mergedMeta = { ...existingMeta, ...incomingMeta };
           await db.update('profile', `id=eq.${auth.profile.id}`, {
             aspirant_name: cleanText(p.aspirant_name || auth.profile.aspirant_name, 100),
+            target_exam: cleanText(p.target_exam || auth.profile.target_exam || 'CLAT UG 2028', 80),
             target_nlu: cleanText(p.target_nlu || auth.profile.target_nlu, 140),
             target_score: clampFloat(p.target_score ?? auth.profile.target_score, 10, 300),
             timezone: cleanText(p.timezone || auth.profile.timezone || 'Asia/Kolkata', 64),
@@ -2294,6 +2479,13 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
             active_theme: cleanText(p.active_theme || auth.profile.active_theme || 'THEME_CYBER_NAVY', 64),
             active_avatar: cleanText(p.active_avatar || auth.profile.active_avatar || 'AVATAR_INITIATE', 64),
             active_title: cleanText(p.active_title || auth.profile.active_title || 'Initiate', 80),
+            reduced_motion: Boolean(p.reduced_motion ?? auth.profile.reduced_motion ?? false),
+            low_power_mode: Boolean(p.low_power_mode ?? auth.profile.low_power_mode ?? false),
+            simple_dashboard: Boolean(p.simple_dashboard ?? auth.profile.simple_dashboard ?? false),
+            campaign_paused: Boolean(p.campaign_paused ?? auth.profile.campaign_paused ?? false),
+            prestige_style: cleanText(p.prestige_style || auth.profile.prestige_style || 'prestige', 40),
+            next_offline_task: cleanText(p.next_offline_task ?? auth.profile.next_offline_task ?? '', 240),
+            showcase_codes: Array.isArray(p.showcase_codes) ? p.showcase_codes.slice(0, 12) : (auth.profile.showcase_codes || []),
             metadata: mergedMeta,
             updated_at: new Date().toISOString()
           });
@@ -2324,7 +2516,7 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           completedSteps.add('blueprint');
         }
 
-        // 3. Resumable Bulk Sessions Restoration
+        // 3. Resumable Sessions Restoration (with FK-safe sessionIdMap)
         const touchedDates = new Set();
         if (!completedSteps.has('sessions') && Array.isArray(data.sessions) && data.sessions.length) {
           const validSessions = [];
@@ -2332,15 +2524,19 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
             const check = validateSessionInput({ ...s, confirm_duplicate: true }, tz, allowedSecs);
             if (check.valid) {
               const { force_duplicate, confirm_duplicate, ...payload } = check.data;
-              validSessions.push(payload);
+              validSessions.push({ oldId: s.id ? String(s.id) : null, payload });
             }
           }
           let finishedSessions = true;
-          for (let i = cursor.sessions; i < validSessions.length; i += 200) {
+          for (let i = cursor.sessions; i < validSessions.length; i += 100) {
             if (checkDeadline(1200)) { finishedSessions = false; break; }
-            const chunk = validSessions.slice(i, i + 200);
-            await db.insert('study_sessions', chunk, { returning: false });
-            chunk.forEach((c) => touchedDates.add(c.log_date));
+            const chunk = validSessions.slice(i, i + 100);
+            const inserted = await db.insert('study_sessions', chunk.map((c) => c.payload));
+            const rows = Array.isArray(inserted) ? inserted : [];
+            for (let k = 0; k < chunk.length; k++) {
+              if (chunk[k].oldId && rows[k]?.id) sessionIdMap.set(chunk[k].oldId, String(rows[k].id));
+              touchedDates.add(chunk[k].payload.log_date);
+            }
             counts.imported_sessions += chunk.length;
             cursor.sessions = i + chunk.length;
           }
@@ -2353,22 +2549,24 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           completedSteps.add('sessions');
         }
 
-        // 3b. Restore explicit daily_logs & section_performance (preserves rest days, notes, exact historical rollups)
+        // 3b. Restore explicit daily_logs & section_performance (schema-whitelisted)
         if (!counts.partial_deadline_reached && !completedSteps.has('daily_and_section_rollups')) {
           if (Array.isArray(data.daily_logs) && data.daily_logs.length) {
             for (const dl of data.daily_logs.slice(0, 2000)) {
               if (!dl?.log_date) continue;
-              const cleanDl = stripRowMeta(dl);
-              await db.upsert('daily_logs', cleanDl, 'log_date').catch(() => {});
-              counts.imported_daily_logs++;
+              try {
+                await db.upsert('daily_logs', pickCols('daily_logs', dl), 'log_date');
+                counts.imported_daily_logs++;
+              } catch (err) { restoreWarnings.push(`daily_logs:${err.message}`); }
             }
           }
           if (Array.isArray(data.section_performance) && data.section_performance.length) {
             for (const sp of data.section_performance.slice(0, 2000)) {
               if (!sp?.period_date || !sp?.section_key) continue;
-              const cleanSp = stripRowMeta(sp);
-              await db.upsert('section_performance', cleanSp, 'period_date,section_key').catch(() => {});
-              counts.imported_section_performance++;
+              try {
+                await db.upsert('section_performance', pickCols('section_performance', sp), 'period_date,section_key');
+                counts.imported_section_performance++;
+              } catch (err) { restoreWarnings.push(`section_performance:${err.message}`); }
             }
           }
           completedSteps.add('daily_and_section_rollups');
@@ -2417,7 +2615,7 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           completedSteps.add('mocks');
         }
 
-        // 5. Resumable Error Logs + Error Occurrences Restoration with FK-Safe mockIdMap & errorIdMap
+        // 5. Resumable Error Logs + Schema-Exact Error Occurrences Restoration
         if (!counts.partial_deadline_reached && !completedSteps.has('errors') && Array.isArray(data.error_logs) && data.error_logs.length) {
           const errList = data.error_logs.slice(0, 2000);
           let finishedErrors = true;
@@ -2425,14 +2623,18 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
             if (checkDeadline(900)) { finishedErrors = false; break; }
             const e = errList[i];
             const remappedMockId = e.mock_id ? mockIdMap.get(String(e.mock_id)) || null : null;
+            const trueOcc = clampInt(e.occurrence_count ?? e.count ?? 1, 1, 10000);
             const check = validateErrorInput(
-              { ...e, mock_id: remappedMockId },
+              { ...e, mock_id: remappedMockId, occurrence_count: Math.min(10, trueOcc), count: Math.min(10, trueOcc) },
               tz,
               allowedSecs,
               { allowStatus: true }
             );
             if (check.valid) {
-              const inserted = await db.insert('error_logs', check.data);
+              const errPayload = { ...check.data, occurrence_count: trueOcc };
+              if (e.session_id) errPayload.session_id = sessionIdMap.get(String(e.session_id)) || null;
+              if (Number.isFinite(Number(e.question_number))) errPayload.question_number = clampInt(e.question_number, 1, 500);
+              const inserted = await db.insert('error_logs', errPayload);
               const errRow = Array.isArray(inserted) ? inserted[0] : inserted;
               if (e.id && errRow?.id) errorIdMap.set(String(e.id), String(errRow.id));
               counts.imported_errors++;
@@ -2444,6 +2646,7 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           completedSteps.add('errors');
         }
 
+        // Exact error_occurrences schema: error_log_id, occurred_on, source_name, note
         if (!counts.partial_deadline_reached && !completedSteps.has('error_occurrences') && Array.isArray(data.error_occurrences) && data.error_occurrences.length) {
           const occList = data.error_occurrences.slice(0, 5000);
           const validOccs = [];
@@ -2453,8 +2656,8 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
             validOccs.push({
               error_log_id: newErrId,
               occurred_on: occ.occurred_on || todayDate,
-              count: clampInt(occ.count ?? 1, 1, 50),
-              source_type: cleanText(occ.source_type || 'Practice', 40)
+              source_name: cleanText(occ.source_name || occ.source_type || 'Practice', 120),
+              note: cleanText(occ.note || '', 400)
             });
           }
           if (validOccs.length) {
@@ -2507,54 +2710,59 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           for (const ms of (Array.isArray(data.missions) ? data.missions : []).slice(0, 100)) {
             const mk = cleanText(ms.mission_key, 80);
             if (!mk) continue;
-            await db.upsert(
-              'missions',
-              {
-                mission_key: mk,
-                mission_type: cleanText(ms.mission_type || 'weekly_quest', 40),
-                title: cleanText(ms.title || mk, 120),
-                domain: cleanText(ms.domain || 'Weekly Quest', 60),
-                requirement: cleanText(ms.requirement || '', 240),
-                reward_shards: clampInt(ms.reward_shards ?? 0, 0, 10000),
-                reward_mastery: clampInt(ms.reward_mastery ?? 0, 0, 10000),
-                status: cleanText(ms.status || 'completed', 30),
-                completed_at: ms.completed_at || null
-              },
-              'mission_key'
-            ).catch(() => {});
-            counts.imported_missions++;
+            try {
+              await db.upsert(
+                'missions',
+                {
+                  mission_key: mk,
+                  mission_type: cleanText(ms.mission_type || 'weekly_quest', 40),
+                  title: cleanText(ms.title || mk, 120),
+                  domain: cleanText(ms.domain || 'Weekly Quest', 60),
+                  requirement: cleanText(ms.requirement || '', 240),
+                  reward_shards: clampInt(ms.reward_shards ?? 0, 0, 10000),
+                  reward_mastery: clampInt(ms.reward_mastery ?? 0, 0, 10000),
+                  status: cleanText(ms.status || 'completed', 30),
+                  completed_at: ms.completed_at || null
+                },
+                'mission_key'
+              );
+              counts.imported_missions++;
+            } catch (err) { restoreWarnings.push(`missions:${err.message}`); }
           }
 
-          // Restore weekly_claims (legacy & v9.5)
           for (const wc of (Array.isArray(data.weekly_claims) ? data.weekly_claims : []).slice(0, 300)) {
             if (!wc?.state_key) continue;
-            await db.upsert(
-              'app_state_store',
-              {
-                namespace: 'weekly_claims',
-                state_key: cleanText(wc.state_key, 120),
-                data: wc.data || {},
-                updated_at: wc.updated_at || new Date().toISOString()
-              },
-              'namespace,state_key'
-            ).catch(() => {});
-            counts.imported_weekly_claims++;
+            try {
+              await db.upsert(
+                'app_state_store',
+                {
+                  namespace: 'weekly_claims',
+                  state_key: cleanText(wc.state_key, 120),
+                  data: wc.data || {},
+                  updated_at: wc.updated_at || new Date().toISOString()
+                },
+                'namespace,state_key'
+              );
+              counts.imported_weekly_claims++;
+            } catch (err) { restoreWarnings.push(`weekly_claims:${err.message}`); }
           }
 
           // Restore ALL app_state_items (AI Analyst chat history, AI Tutor chat history, sync_receipts, etc.)
           for (const item of (Array.isArray(data.app_state_items) ? data.app_state_items : []).slice(0, 2000)) {
             if (!item?.namespace || !item?.state_key || item.namespace === 'restore_receipts') continue;
-            await db.upsert(
-              'app_state_store',
-              {
-                namespace: cleanText(item.namespace, 80),
-                state_key: cleanText(item.state_key, 140),
-                data: item.data !== undefined ? item.data : {},
-                updated_at: item.updated_at || new Date().toISOString()
-              },
-              'namespace,state_key'
-            ).catch(() => {});
-            counts.imported_app_state++;
+            try {
+              await db.upsert(
+                'app_state_store',
+                {
+                  namespace: cleanText(item.namespace, 80),
+                  state_key: cleanText(item.state_key, 140),
+                  data: item.data !== undefined ? item.data : {},
+                  updated_at: item.updated_at || new Date().toISOString()
+                },
+                'namespace,state_key'
+              );
+              counts.imported_app_state++;
+            } catch (err) { restoreWarnings.push(`app_state_store:${err.message}`); }
           }
 
           if (Array.isArray(data.xp_transactions) && data.xp_transactions.length) {
@@ -2567,8 +2775,10 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
               note: cleanText(tx.note || 'Restored from backup', 240)
             }));
             if (xpBatch.length) {
-              await db.insert('xp_transactions', xpBatch, { returning: false });
-              counts.imported_xp_transactions = xpBatch.length;
+              try {
+                await db.insert('xp_transactions', xpBatch, { returning: false });
+                counts.imported_xp_transactions = xpBatch.length;
+              } catch (err) { restoreWarnings.push(`xp_transactions:${err.message}`); }
             }
           }
 
@@ -2580,30 +2790,38 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
               reference_id: cleanText(mr.reference_id || '', 120) || null
             }));
             if (mBatch.length) {
-              await db.insert('mastery_records', mBatch, { returning: false });
-              counts.imported_mastery_records = mBatch.length;
+              try {
+                await db.insert('mastery_records', mBatch, { returning: false });
+                counts.imported_mastery_records = mBatch.length;
+              } catch (err) { restoreWarnings.push(`mastery_records:${err.message}`); }
             }
           }
 
+          // Exact weekly_reports schema: week_start, summary_markdown, metrics_snapshot
           for (const wr of (Array.isArray(data.weekly_reports) ? data.weekly_reports : []).slice(0, 100)) {
             if (!wr?.week_start) continue;
-            await db.insert('weekly_reports', {
-              week_start: wr.week_start,
-              week_end: wr.week_end || wr.week_start,
-              summary: wr.summary || {},
-              ai_briefing: cleanText(wr.ai_briefing || '', 12000)
-            }, { returning: false }).catch(() => {});
-            counts.imported_reports++;
+            try {
+              await db.insert('weekly_reports', {
+                week_start: wr.week_start,
+                summary_markdown: cleanText(wr.summary_markdown || wr.ai_briefing || '', 16000),
+                metrics_snapshot: wr.metrics_snapshot || wr.summary || {}
+              }, { returning: false });
+              counts.imported_reports++;
+            } catch (err) { restoreWarnings.push(`weekly_reports:${err.message}`); }
           }
 
+          // Exact monthly_reports schema: report_month, summary_markdown, metrics_snapshot
           for (const mr of (Array.isArray(data.monthly_reports) ? data.monthly_reports : []).slice(0, 60)) {
-            if (!mr?.month_key) continue;
-            await db.insert('monthly_reports', {
-              month_key: cleanText(mr.month_key, 20),
-              summary: mr.summary || {},
-              ai_debrief: cleanText(mr.ai_debrief || '', 12000)
-            }, { returning: false }).catch(() => {});
-            counts.imported_reports++;
+            const rMonth = cleanText(mr?.report_month || mr?.month_key || '', 20);
+            if (!rMonth) continue;
+            try {
+              await db.insert('monthly_reports', {
+                report_month: rMonth,
+                summary_markdown: cleanText(mr.summary_markdown || mr.ai_debrief || '', 16000),
+                metrics_snapshot: mr.metrics_snapshot || mr.summary || {}
+              }, { returning: false });
+              counts.imported_reports++;
+            } catch (err) { restoreWarnings.push(`monthly_reports:${err.message}`); }
           }
 
           if (Array.isArray(data.audit_records) && data.audit_records.length) {
@@ -2615,50 +2833,81 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
               diff: ar.diff || {}
             }));
             if (aBatch.length) {
-              await db.insert('audit_records', aBatch, { returning: false }).catch(() => {});
-              counts.imported_audit_records = aBatch.length;
+              try {
+                await db.insert('audit_records', aBatch, { returning: false });
+                counts.imported_audit_records = aBatch.length;
+              } catch (err) { restoreWarnings.push(`audit_records:${err.message}`); }
             }
           }
 
           if (Array.isArray(data.performance_metrics) && data.performance_metrics.length) {
-            const pmBatch = data.performance_metrics.slice(0, 2000).map((pm) => stripRowMeta(pm));
-            await db.insert('performance_metrics', pmBatch, { returning: false }).catch(() => {});
+            const pmBatch = data.performance_metrics.slice(0, 2000).map((pm) => pickCols('performance_metrics', pm)).filter((r) => r.snapshot_date);
+            if (pmBatch.length) {
+              try {
+                await db.insert('performance_metrics', pmBatch, { returning: false });
+              } catch (err) { restoreWarnings.push(`performance_metrics:${err.message}`); }
+            }
           }
 
           completedSteps.add('metadata_tables');
         }
 
-        // 7. V9 Complete Restoration (Question Logs, Skill Mastery, Revision Deck + Reviews, Adaptive Plans + Tasks, Library, Current Affairs, Fingerprints, Events)
+        // 7. V9 Complete Schema-Strict Restoration
         if (!counts.partial_deadline_reached && !completedSteps.has('v9_tables')) {
-          // 7a. Question Logs
+          // 7a. Mock Import Jobs (before question_logs so import_job_id can be remapped)
+          if (Array.isArray(data.mock_import_jobs) && data.mock_import_jobs.length) {
+            for (const j of data.mock_import_jobs.slice(0, 500)) {
+              const row = pickCols('mock_import_jobs', j);
+              if (row.mock_id) row.mock_id = mockIdMap.get(String(row.mock_id)) || null;
+              try {
+                const inserted = await db.insert('mock_import_jobs', row);
+                const jRow = Array.isArray(inserted) ? inserted[0] : inserted;
+                if (j.id && jRow?.id) importJobIdMap.set(String(j.id), String(jRow.id));
+              } catch (err) { restoreWarnings.push(`mock_import_jobs:${err.message}`); }
+            }
+          }
+
+          // 7b. Question Logs (FK-safe session_id, mock_id, error_log_id, import_job_id)
           if (Array.isArray(data.question_logs) && data.question_logs.length) {
             const qBatch = data.question_logs.slice(0, 5000).map((q) => {
-              const row = stripRowMeta(q);
+              const row = pickCols('question_logs', q);
+              if (row.session_id) row.session_id = sessionIdMap.get(String(row.session_id)) || null;
               if (row.mock_id) row.mock_id = mockIdMap.get(String(row.mock_id)) || null;
+              if (row.error_log_id) row.error_log_id = errorIdMap.get(String(row.error_log_id)) || null;
+              if (row.import_job_id) row.import_job_id = importJobIdMap.get(String(row.import_job_id)) || null;
               return row;
             });
             for (let i = 0; i < qBatch.length; i += 200) {
-              await db.insert('question_logs', qBatch.slice(i, i + 200), { returning: false }).catch(() => {});
+              try {
+                await db.insert('question_logs', qBatch.slice(i, i + 200), { returning: false });
+                counts.imported_question_logs += Math.min(200, qBatch.length - i);
+              } catch (err) { restoreWarnings.push(`question_logs:${err.message}`); }
             }
-            counts.imported_question_logs = qBatch.length;
           }
 
-          // 7b. User Skill Mastery
+          // 7c. User Skill Mastery
           if (Array.isArray(data.user_skill_mastery) && data.user_skill_mastery.length) {
             for (const sm of data.user_skill_mastery.slice(0, 500)) {
               if (!sm?.skill_key) continue;
-              await db.upsert('user_skill_mastery', stripRowMeta(sm), 'skill_key').catch(() => {});
-              counts.imported_skill_mastery++;
+              try {
+                await db.upsert('user_skill_mastery', pickCols('user_skill_mastery', sm), 'skill_key');
+                counts.imported_skill_mastery++;
+              } catch (err) { restoreWarnings.push(`user_skill_mastery:${err.message}`); }
             }
           }
 
-          // 7c. Revision Items + Reviews (FK-safe revItemIdMap)
+          // 7d. Revision Items + Reviews (FK-safe revItemIdMap & mock_id)
           if (Array.isArray(data.revision_items) && data.revision_items.length) {
             for (const ri of data.revision_items.slice(0, 2000)) {
-              const inserted = await db.insert('revision_items', stripRowMeta(ri)).catch(() => null);
-              const riRow = Array.isArray(inserted) ? inserted[0] : inserted;
-              if (ri.id && riRow?.id) revItemIdMap.set(String(ri.id), String(riRow.id));
-              if (riRow) counts.imported_revision_items++;
+              const row = pickCols('revision_items', ri);
+              if (row.mock_id) row.mock_id = mockIdMap.get(String(row.mock_id)) || null;
+              if (row.question_log_id) row.question_log_id = null;
+              try {
+                const inserted = await db.insert('revision_items', row);
+                const riRow = Array.isArray(inserted) ? inserted[0] : inserted;
+                if (ri.id && riRow?.id) revItemIdMap.set(String(ri.id), String(riRow.id));
+                if (riRow) counts.imported_revision_items++;
+              } catch (err) { restoreWarnings.push(`revision_items:${err.message}`); }
             }
           }
           if (Array.isArray(data.revision_reviews) && data.revision_reviews.length) {
@@ -2666,74 +2915,100 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
             for (const rr of data.revision_reviews.slice(0, 5000)) {
               const newItemId = rr.revision_item_id ? revItemIdMap.get(String(rr.revision_item_id)) : null;
               if (!newItemId) continue;
-              rrBatch.push({ ...stripRowMeta(rr), revision_item_id: newItemId });
+              rrBatch.push({ ...pickCols('revision_reviews', rr), revision_item_id: newItemId });
             }
             for (let i = 0; i < rrBatch.length; i += 200) {
-              await db.insert('revision_reviews', rrBatch.slice(i, i + 200), { returning: false }).catch(() => {});
+              try {
+                await db.insert('revision_reviews', rrBatch.slice(i, i + 200), { returning: false });
+                counts.imported_revision_reviews += Math.min(200, rrBatch.length - i);
+              } catch (err) { restoreWarnings.push(`revision_reviews:${err.message}`); }
             }
-            counts.imported_revision_reviews = rrBatch.length;
           }
 
-          // 7d. Preparation Plans + Tasks (FK-safe planIdMap)
+          // 7e. Preparation Plans + Tasks (FK-safe planIdMap)
           if (Array.isArray(data.preparation_plans) && data.preparation_plans.length) {
             for (const pl of data.preparation_plans.slice(0, 500)) {
-              const inserted = await db.upsert('preparation_plans', stripRowMeta(pl), 'plan_date').catch(() => null);
-              const plRow = Array.isArray(inserted) ? inserted[0] : inserted;
-              if (pl.id && plRow?.id) planIdMap.set(String(pl.id), String(plRow.id));
-              if (plRow) counts.imported_plans++;
+              if (!pl?.plan_date) continue;
+              try {
+                const inserted = await db.upsert('preparation_plans', pickCols('preparation_plans', pl), 'plan_date');
+                const plRow = Array.isArray(inserted) ? inserted[0] : inserted;
+                if (pl.id && plRow?.id) planIdMap.set(String(pl.id), String(plRow.id));
+                if (plRow) counts.imported_plans++;
+              } catch (err) { restoreWarnings.push(`preparation_plans:${err.message}`); }
             }
           }
           if (Array.isArray(data.preparation_tasks) && data.preparation_tasks.length) {
             const ptBatch = data.preparation_tasks.slice(0, 2000).map((t) => {
-              const row = stripRowMeta(t);
+              const row = pickCols('preparation_tasks', t);
               if (row.plan_id) row.plan_id = planIdMap.get(String(row.plan_id)) || null;
               return row;
             });
             for (let i = 0; i < ptBatch.length; i += 200) {
-              await db.insert('preparation_tasks', ptBatch.slice(i, i + 200), { returning: false }).catch(() => {});
+              try {
+                await db.insert('preparation_tasks', ptBatch.slice(i, i + 200), { returning: false });
+                counts.imported_tasks += Math.min(200, ptBatch.length - i);
+              } catch (err) { restoreWarnings.push(`preparation_tasks:${err.message}`); }
             }
-            counts.imported_tasks = ptBatch.length;
           }
 
-          // 7e. Study Materials, Current Affairs, Practice Fingerprints, Mock Import Jobs, Learning Events, AI Conversations, AI Prep Runs
+          // 7f. Study Materials, Current Affairs, Practice Fingerprints, Learning Events, AI Prep Runs
           if (Array.isArray(data.study_materials) && data.study_materials.length) {
-            const smBatch = data.study_materials.slice(0, 500).map((m) => stripRowMeta(m));
-            await db.insert('study_materials', smBatch, { returning: false }).catch(() => {});
-            counts.imported_study_materials = smBatch.length;
+            const smBatch = data.study_materials.slice(0, 500).map((m) => pickCols('study_materials', m));
+            try {
+              await db.insert('study_materials', smBatch, { returning: false });
+              counts.imported_study_materials = smBatch.length;
+            } catch (err) { restoreWarnings.push(`study_materials:${err.message}`); }
           }
           if (Array.isArray(data.current_affairs_items) && data.current_affairs_items.length) {
-            const caBatch = data.current_affairs_items.slice(0, 500).map((c) => stripRowMeta(c));
-            await db.insert('current_affairs_items', caBatch, { returning: false }).catch(() => {});
-            counts.imported_current_affairs = caBatch.length;
+            const caBatch = data.current_affairs_items.slice(0, 500).map((c) => pickCols('current_affairs_items', c));
+            try {
+              await db.insert('current_affairs_items', caBatch, { returning: false });
+              counts.imported_current_affairs = caBatch.length;
+            } catch (err) { restoreWarnings.push(`current_affairs_items:${err.message}`); }
           }
           if (Array.isArray(data.practice_fingerprints) && data.practice_fingerprints.length) {
-            const fpBatch = data.practice_fingerprints.slice(0, 2000).map((f) => stripRowMeta(f));
-            for (let i = 0; i < fpBatch.length; i += 200) {
-              await db.insert('practice_fingerprints', fpBatch.slice(i, i + 200), { returning: false }).catch(() => {});
+            for (const f of data.practice_fingerprints.slice(0, 2000)) {
+              const row = pickCols('practice_fingerprints', f);
+              if (!row.passage_hash) continue;
+              try {
+                await db.upsert('practice_fingerprints', row, 'passage_hash');
+                counts.imported_practice_fingerprints++;
+              } catch (err) { restoreWarnings.push(`practice_fingerprints:${err.message}`); }
             }
-            counts.imported_practice_fingerprints = fpBatch.length;
-          }
-          if (Array.isArray(data.mock_import_jobs) && data.mock_import_jobs.length) {
-            const ijBatch = data.mock_import_jobs.slice(0, 500).map((j) => stripRowMeta(j));
-            await db.insert('mock_import_jobs', ijBatch, { returning: false }).catch(() => {});
           }
           if (Array.isArray(data.learning_events) && data.learning_events.length) {
-            const leBatch = data.learning_events.slice(0, 5000).map((ev) => stripRowMeta(ev));
+            const leBatch = data.learning_events.slice(0, 5000).map((ev) => pickCols('learning_events', ev));
             for (let i = 0; i < leBatch.length; i += 200) {
-              await db.insert('learning_events', leBatch.slice(i, i + 200), { returning: false }).catch(() => {});
+              try {
+                await db.insert('learning_events', leBatch.slice(i, i + 200), { returning: false });
+                counts.imported_learning_events += Math.min(200, leBatch.length - i);
+              } catch (err) { restoreWarnings.push(`learning_events:${err.message}`); }
             }
-            counts.imported_learning_events = leBatch.length;
-          }
-          if (Array.isArray(data.ai_conversations) && data.ai_conversations.length) {
-            const acBatch = data.ai_conversations.slice(0, 1000).map((c) => stripRowMeta(c));
-            await db.insert('ai_conversations', acBatch, { returning: false }).catch(() => {});
           }
           if (Array.isArray(data.ai_prep_runs) && data.ai_prep_runs.length) {
-            const arBatch = data.ai_prep_runs.slice(0, 500).map((r) => stripRowMeta(r));
-            await db.insert('ai_prep_runs', arBatch, { returning: false }).catch(() => {});
+            const arBatch = data.ai_prep_runs.slice(0, 500).map((r) => pickCols('ai_prep_runs', r));
+            try {
+              await db.insert('ai_prep_runs', arBatch, { returning: false });
+            } catch (err) { restoreWarnings.push(`ai_prep_runs:${err.message}`); }
           }
 
           completedSteps.add('v9_tables');
+        }
+
+        if (!completedSteps.has('v10_analytics_tables') && !checkDeadline(700)) {
+          for (const iv of (Array.isArray(data.analytics_interventions) ? data.analytics_interventions : []).slice(0, 500)) {
+            if (!iv?.title) continue;
+            try {
+              await db.insert('analytics_interventions', pickCols('analytics_interventions', iv), { returning: false });
+            } catch (err) { restoreWarnings.push(`analytics_interventions:${err.message}`); }
+          }
+          for (const ts of (Array.isArray(data.study_timer_sessions) ? data.study_timer_sessions : []).slice(0, 2000)) {
+            if (!ts?.started_at) continue;
+            try {
+              await db.insert('study_timer_sessions', pickCols('study_timer_sessions', ts), { returning: false });
+            } catch (err) { restoreWarnings.push(`study_timer_sessions:${err.message}`); }
+          }
+          completedSteps.add('v10_analytics_tables');
         }
 
         if (backupId) {
@@ -2746,10 +3021,12 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
                 status: counts.status,
                 cursor,
                 completedSteps: [...completedSteps],
+                sessionIdMap: Object.fromEntries(sessionIdMap.entries()),
                 mockIdMap: Object.fromEntries(mockIdMap.entries()),
                 errorIdMap: Object.fromEntries(errorIdMap.entries()),
                 revItemIdMap: Object.fromEntries(revItemIdMap.entries()),
                 planIdMap: Object.fromEntries(planIdMap.entries()),
+                importJobIdMap: Object.fromEntries(importJobIdMap.entries()),
                 counts
               },
               updated_at: new Date().toISOString()
@@ -2762,11 +3039,12 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           'import',
           backupId || 'full_backup',
           counts.status === 'partial' ? 'import_partial' : 'import',
-          `Restore (${counts.status}${replaceAll ? ', exact-replace' : ''}): ${counts.imported_sessions} sessions, ${counts.imported_mocks} mocks, ${counts.imported_errors} errors, ${counts.imported_question_logs} Q-logs, ${counts.imported_revision_items} cards, ${counts.imported_study_materials} materials, ${counts.imported_app_state} chats/state`
+          `Restore (${counts.status}${replaceAll ? ', exact-replace' : ''}): ${counts.imported_sessions} sessions, ${counts.imported_mocks} mocks, ${counts.imported_errors} errors, ${counts.imported_error_occurrences} occurrences, ${counts.imported_question_logs} Q-logs, ${counts.imported_revision_items} cards, ${counts.imported_study_materials} materials, ${counts.imported_app_state} chats/state`
         );
         await redis.invalidateAnalyticsCache();
         return sendJson(res, counts.status === 'partial' ? 202 : 200, {
           ...counts,
+          restore_warnings: restoreWarnings.slice(0, 20),
           backup_id: backupId || null,
           resumable: counts.status === 'partial'
         });

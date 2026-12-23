@@ -51,7 +51,16 @@ const ROUTES = {
   revision: { title: 'Spaced Repetition Revision', render: renderRevision },
   'current-affairs': { title: 'Current Affairs Command Centre', render: renderCurrentAffairs },
   tutor: { title: 'AI Study Helper', render: renderTutor },
-  analytics: { title: 'Smart Analytics & Skill Map', render: renderAnalytics },
+  analytics: { title: 'Advanced Analytics — Command Overview', render: (r, s, a) => renderAnalytics(r, s, a, 'overview') },
+  'analytics-overview': { title: 'Advanced Analytics — Command Overview', render: (r, s, a) => renderAnalytics(r, s, a, 'overview') },
+  'analytics-skills': { title: 'Advanced Analytics — 31-Skill Intelligence', render: (r, s, a) => renderAnalytics(r, s, a, 'skills') },
+  'analytics-errors': { title: 'Advanced Analytics — Error & Intelligence Graph', render: (r, s, a) => renderAnalytics(r, s, a, 'errors') },
+  'analytics-execution': { title: 'Advanced Analytics — Exam Execution', render: (r, s, a) => renderAnalytics(r, s, a, 'execution') },
+  'analytics-passages': { title: 'Advanced Analytics — Passage Intelligence', render: (r, s, a) => renderAnalytics(r, s, a, 'passages') },
+  'analytics-retention': { title: 'Advanced Analytics — Retention Intelligence', render: (r, s, a) => renderAnalytics(r, s, a, 'retention') },
+  'analytics-roi': { title: 'Advanced Analytics — Study ROI & Timer', render: (r, s, a) => renderAnalytics(r, s, a, 'roi') },
+  'analytics-mocks': { title: 'Advanced Analytics — Mock Intelligence', render: (r, s, a) => renderAnalytics(r, s, a, 'mocks') },
+  'analytics-readiness': { title: 'Advanced Analytics — Readiness & Experiments', render: (r, s, a) => renderAnalytics(r, s, a, 'readiness') },
   library: { title: 'Study Library', render: renderLibrary },
   errors: { title: 'Mistake Tracker', render: renderErrors },
   analyst: { title: 'AI Analyst (Groq)', render: renderAnalyst },
@@ -73,8 +82,20 @@ const app = {
   navigate(route) {
     if (!ROUTES[route]) route = 'dashboard';
     currentRoute = route;
+    const normalizedRoute = route === 'analytics' ? 'analytics-overview' : route;
+    const isAna = normalizedRoute.startsWith('analytics-');
+    const anaGroup = document.getElementById('nav-group-analytics');
+    const anaToggle = document.getElementById('nav-analytics-toggle');
+    if (anaGroup && isAna) {
+      anaGroup.classList.add('expanded');
+      anaToggle?.setAttribute('aria-expanded', 'true');
+    }
     document.querySelectorAll('.nav-item').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.route === route);
+      if (btn.id === 'nav-analytics-toggle') {
+        btn.classList.toggle('active', isAna);
+      } else {
+        btn.classList.toggle('active', btn.dataset.route === normalizedRoute);
+      }
     });
     document.getElementById('page-title').textContent = ROUTES[route].title;
     document.getElementById('sidebar')?.classList.remove('open');
@@ -297,7 +318,21 @@ function wireChromeEvents() {
   document.getElementById('page-date').textContent = `${formatReadableDate(localIsoDate())} · Auto Local Timezone`;
 
   document.querySelectorAll('.nav-item').forEach((btn) => {
-    btn.addEventListener('click', () => app.navigate(btn.dataset.route));
+    btn.addEventListener('click', () => {
+      if (btn.id === 'nav-analytics-toggle') {
+        const grp = document.getElementById('nav-group-analytics');
+        if (grp) {
+          const willOpen = !grp.classList.contains('expanded');
+          grp.classList.toggle('expanded', willOpen);
+          btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        }
+        if (!currentRoute.startsWith('analytics')) {
+          app.navigate('analytics-overview');
+        }
+        return;
+      }
+      app.navigate(btn.dataset.route);
+    });
   });
   document.querySelectorAll('[data-quick-route]').forEach((btn) => {
     btn.addEventListener('click', () => app.navigate(btn.dataset.quickRoute));

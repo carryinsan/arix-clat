@@ -583,6 +583,11 @@ export function validateQuestionItems(questions, tz = 'Asia/Kolkata', allowedSec
       primary_error_code: primaryCode,
       secondary_error_code: secondaryCode,
       root_cause: rootCause,
+      skill_key: q.skill_key ? cleanText(q.skill_key, 60) : null,
+      topic_key: q.topic_key ? cleanText(q.topic_key, 80) : null,
+      difficulty_level: ['easy', 'standard', 'advanced'].includes(String(q.difficulty_level || '').toLowerCase()) ? String(q.difficulty_level).toLowerCase() : null,
+      confidence_level: ['high', 'medium', 'low'].includes(String(q.confidence_level || '').toLowerCase()) ? String(q.confidence_level).toLowerCase() : null,
+      passage_ref: q.passage_ref ? cleanText(q.passage_ref, 80) : null,
       notes
     });
   }

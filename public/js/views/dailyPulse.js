@@ -38,15 +38,22 @@ export function renderDailyPulse(root, state, app) {
 
   let entryMode = 'smart_grid';
   let gridSection = sectionKeys[0] || 'english';
-  let questions = Array.from({ length: 5 }, (_, i) => ({
-    question_number: i + 1,
-    outcome: 'correct',
+  let showAdvancedFields = false;
+  const makeBlankQ = (n) => ({
+    question_number: n,
+    outcome: 'unclassified',
     time_seconds: '',
+    skill_key: '',
+    topic_key: '',
+    difficulty_level: '',
+    confidence_level: '',
+    passage_ref: '',
     primary_error_code: 'NOT_SURE',
     secondary_error_code: '',
     root_cause: rootCauses[0] || 'Rushed reading',
     notes: ''
-  }));
+  });
+  let questions = Array.from({ length: 5 }, (_, i) => makeBlankQ(i + 1));
 
   function renderPage() {
     const recentSessions = (state.sessions || []).slice(0, 10);
@@ -182,6 +189,7 @@ export function renderDailyPulse(root, state, app) {
             <button type="button" class="btn btn-outline btn-sm" id="sg-add-q">+ Add Q${questions.length + 1}</button>
           </div>
           <div class="row" style="gap:6px;">
+            <button type="button" class="btn btn-outline btn-sm" id="sg-adv-toggle">${showAdvancedFields ? 'Hide Advanced Tags' : '+ Advanced Tags (Skill / Confidence / Passage)'}</button>
             <button type="button" class="btn btn-outline btn-sm" id="sg-all-right">Mark All Right</button>
           </div>
         </div>
@@ -189,7 +197,7 @@ export function renderDailyPulse(root, state, app) {
         <div class="q-grid" id="sg-question-grid">
           ${questions
             .map((q, idx) => {
-              const cardCls = q.outcome === 'correct' ? 'is-correct' : q.outcome === 'wrong' ? 'is-wrong' : 'is-skipped';
+              const cardCls = q.outcome === 'correct' ? 'is-correct' : q.outcome === 'wrong' ? 'is-wrong' : q.outcome === 'skipped' ? 'is-skipped' : 'is-unclassified';
               return `
                 <div class="q-card ${cardCls}" data-q-idx="${idx}">
                   <div class="q-card-top">
@@ -202,8 +210,29 @@ export function renderDailyPulse(root, state, app) {
                   </div>
                   <div class="row" style="margin-top:8px;gap:6px;align-items:center;">
                     <input type="number" class="q-time-input" data-q-idx="${idx}" min="1" max="3600" placeholder="Seconds (optional)" value="${esc(q.time_seconds)}" style="padding:5px 8px;font-size:0.78rem;max-width:140px;" />
+                    ${q.outcome === 'unclassified' ? '<span class="badge badge-gold tiny">Select outcome</span>' : ''}
                     ${questions.length > 1 ? `<button type="button" class="link-btn tiny" style="margin-left:auto;color:#64748b;" data-remove-q="${idx}">Remove</button>` : ''}
                   </div>
+                  ${showAdvancedFields ? `
+                  <div class="grid grid-2" style="gap:6px;margin-top:8px;padding-top:8px;border-top:1px dashed rgba(148,163,184,0.3);">
+                    <select class="q-skill-select" data-q-idx="${idx}" style="font-size:0.76rem;padding:4px 6px;">
+                      <option value="">Skill (Optional)</option>
+                      ${(state.skill_taxonomy || []).filter((s) => s.section === gridSection || (gridSection === 'qt' && s.section === 'quantitative')).map((s) => `<option value="${esc(s.key)}" ${q.skill_key === s.key ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
+                    </select>
+                    <select class="q-conf-select" data-q-idx="${idx}" style="font-size:0.76rem;padding:4px 6px;">
+                      <option value="">Confidence (Unrecorded)</option>
+                      <option value="high" ${q.confidence_level === 'high' ? 'selected' : ''}>High Confidence</option>
+                      <option value="medium" ${q.confidence_level === 'medium' ? 'selected' : ''}>Medium Confidence</option>
+                      <option value="low" ${q.confidence_level === 'low' ? 'selected' : ''}>Low / Guessed</option>
+                    </select>
+                    <select class="q-diff-select" data-q-idx="${idx}" style="font-size:0.76rem;padding:4px 6px;">
+                      <option value="">Difficulty (Optional)</option>
+                      <option value="easy" ${q.difficulty_level === 'easy' ? 'selected' : ''}>Easy</option>
+                      <option value="standard" ${q.difficulty_level === 'standard' ? 'selected' : ''}>Standard</option>
+                      <option value="advanced" ${q.difficulty_level === 'advanced' ? 'selected' : ''}>Advanced</option>
+                    </select>
+                    <input type="text" class="q-passage-input" data-q-idx="${idx}" placeholder="Passage Ref / Topic (optional)" value="${esc(q.passage_ref)}" style="font-size:0.76rem;padding:4px 6px;" />
+                  </div>` : ''}
                   ${
                     q.outcome === 'wrong'
                       ? `
@@ -285,6 +314,7 @@ export function renderDailyPulse(root, state, app) {
     const right = questions.filter((q) => q.outcome === 'correct').length;
     const wrong = questions.filter((q) => q.outcome === 'wrong').length;
     const skipped = questions.filter((q) => q.outcome === 'skipped').length;
+    const unclassified = questions.filter((q) => q.outcome === 'unclassified').length;
     const attempted = right + wrong;
     const acc = attempted > 0 ? Math.round((right / attempted) * 100) : 0;
     const net = (right * 1.0 - wrong * 0.25).toFixed(2);
@@ -292,7 +322,7 @@ export function renderDailyPulse(root, state, app) {
       <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center;">
         <span class="badge badge-green mono">✓ ${right} Right</span>
         <span class="badge badge-red mono">✗ ${wrong} Wrong (${wrong} auto-mistake${wrong === 1 ? '' : 's'})</span>
-        <span class="badge badge-gold mono">— ${skipped} Skipped</span>
+        <span class="badge badge-gold mono">— ${skipped} Skipped</span>${unclassified > 0 ? `<span class="badge badge-red mono">${unclassified} Unclassified</span>` : ''}
         <span class="small">Accuracy: <strong class="mono">${acc}%</strong></span>
         <span class="small">Est. Score: <strong class="mono">${net} / ${questions.length}</strong></span>
       </div>
@@ -339,17 +369,7 @@ export function renderDailyPulse(root, state, app) {
           const defCode = 'NOT_SURE';
           const next = [];
           for (let i = 0; i < target; i++) {
-            next.push(
-              questions[i] || {
-                question_number: i + 1,
-                outcome: 'correct',
-                time_seconds: '',
-                primary_error_code: defCode,
-                secondary_error_code: '',
-                root_cause: rootCauses[0] || 'Rushed reading',
-                notes: ''
-              }
-            );
+            next.push(questions[i] || makeBlankQ(i + 1));
           }
           questions = next.map((q, i) => ({ ...q, question_number: i + 1 }));
           renderPage();
@@ -358,18 +378,14 @@ export function renderDailyPulse(root, state, app) {
 
       document.getElementById('sg-add-q')?.addEventListener('click', () => {
         const defCode = 'NOT_SURE';
-        questions.push({
-          question_number: questions.length + 1,
-          outcome: 'correct',
-          time_seconds: '',
-          primary_error_code: defCode,
-          secondary_error_code: '',
-          root_cause: rootCauses[0] || 'Rushed reading',
-          notes: ''
-        });
+        questions.push(makeBlankQ(questions.length + 1));
         renderPage();
       });
 
+      document.getElementById('sg-adv-toggle')?.addEventListener('click', () => {
+        showAdvancedFields = !showAdvancedFields;
+        renderPage();
+      });
       document.getElementById('sg-all-right')?.addEventListener('click', () => {
         questions = questions.map((q) => ({ ...q, outcome: 'correct' }));
         renderPage();
@@ -417,9 +433,26 @@ export function renderDailyPulse(root, state, app) {
           questions[Number(inp.dataset.qIdx)].notes = inp.value;
         });
       });
+      root.querySelectorAll('.q-skill-select').forEach((sel) => {
+        sel.addEventListener('change', () => { questions[Number(sel.dataset.qIdx)].skill_key = sel.value; });
+      });
+      root.querySelectorAll('.q-conf-select').forEach((sel) => {
+        sel.addEventListener('change', () => { questions[Number(sel.dataset.qIdx)].confidence_level = sel.value; });
+      });
+      root.querySelectorAll('.q-diff-select').forEach((sel) => {
+        sel.addEventListener('change', () => { questions[Number(sel.dataset.qIdx)].difficulty_level = sel.value; });
+      });
+      root.querySelectorAll('.q-passage-input').forEach((inp) => {
+        inp.addEventListener('input', () => { questions[Number(inp.dataset.qIdx)].passage_ref = inp.value; });
+      });
 
       document.getElementById('smart-grid-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
+        const unclassifiedList = questions.filter((q) => !['correct', 'wrong', 'skipped'].includes(q.outcome));
+        if (unclassifiedList.length > 0) {
+          app.toast(`Please classify all questions first (${unclassifiedList.length} still unclassified: Q${unclassifiedList.map((x) => x.question_number).join(', Q')}).`, 'error');
+          return;
+        }
         const source = document.getElementById('sg-source')?.value?.trim() || `${SECTION_LABELS[gridSection]} Set`;
         const log_date = document.getElementById('sg-date')?.value || today;
         const duration_minutes = Number(document.getElementById('sg-minutes')?.value || 20);
@@ -436,6 +469,10 @@ export function renderDailyPulse(root, state, app) {
             source_name: source,
             outcome: q.outcome,
             time_seconds: q.time_seconds ? Number(q.time_seconds) : null,
+            skill_key: q.skill_key || null,
+            confidence_level: q.confidence_level || null,
+            difficulty_level: q.difficulty_level || null,
+            passage_ref: q.passage_ref ? q.passage_ref.trim() : null,
             primary_error_code: q.outcome === 'wrong' ? q.primary_error_code : null,
             secondary_error_code: q.outcome === 'wrong' && q.secondary_error_code ? q.secondary_error_code : null,
             root_cause: q.outcome === 'wrong' ? q.root_cause : null,

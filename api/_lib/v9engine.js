@@ -83,7 +83,7 @@ export function scoreQuestionBundle(rows = [], marking = { positive: 1, negative
     const skillKey = raw.skill_key && SKILL_MAP[raw.skill_key] ? raw.skill_key : null;
     const confidence = ['high', 'medium', 'low'].includes(String(raw.confidence_level || '').toLowerCase())
       ? String(raw.confidence_level).toLowerCase()
-      : 'medium';
+      : null;
 
     return {
       question_number: qNo,
@@ -532,18 +532,21 @@ export function computeV9AdvancedAnalytics({
     low: { level: 'Low (Guessed)', total: 0, correct: 0, wrong: 0 }
   };
   let guessedCorrectCount = 0;
+  let unrecordedConfidenceCount = 0;
 
   for (const q of questionLogs || []) {
     if (q.outcome !== 'correct' && q.outcome !== 'wrong') continue;
-    const lvl = ['high', 'medium', 'low'].includes(String(q.confidence_level || '').toLowerCase())
-      ? String(q.confidence_level).toLowerCase()
-      : 'medium';
-    confBuckets[lvl].total++;
+    const rawLvl = String(q.confidence_level || '').toLowerCase();
+    if (!['high', 'medium', 'low'].includes(rawLvl)) {
+      unrecordedConfidenceCount++;
+      continue;
+    }
+    confBuckets[rawLvl].total++;
     if (q.outcome === 'correct') {
-      confBuckets[lvl].correct++;
-      if (lvl === 'low') guessedCorrectCount++;
+      confBuckets[rawLvl].correct++;
+      if (rawLvl === 'low') guessedCorrectCount++;
     } else {
-      confBuckets[lvl].wrong++;
+      confBuckets[rawLvl].wrong++;
     }
   }
   const confidenceCalibration = Object.values(confBuckets).map((b) => ({
@@ -608,6 +611,7 @@ export function computeV9AdvancedAnalytics({
     weakness_of_week: weaknessOfWeek,
     confidence_calibration: confidenceCalibration,
     guessed_correct_count: guessedCorrectCount,
+    unrecorded_confidence_count: unrecordedConfidenceCount,
     retention_risk: {
       total_active: activeRev.length,
       overdue_count: overdueRev.length,
@@ -630,6 +634,7 @@ export function computeV9AdvancedAnalytics({
       pending_key_questions: pendingKeyQuestions.length,
       untagged_questions: untaggedQuestions.length,
       missing_time_questions: missingTimeQuestions.length,
+      unrecorded_confidence_questions: unrecordedConfidenceCount,
       evidenced_skills_count: evidencedSkills.length
     }
   };

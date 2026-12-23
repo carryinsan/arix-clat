@@ -8,6 +8,17 @@
 import { TAXONOMY_MAP } from './taxonomy.js';
 import { getLocalIsoDate, getLocalIsoDateDaysAgo } from './time.js';
 
+export function canonicalSectionKey(sec) {
+  const s = String(sec || '').trim().toLowerCase();
+  if (!s) return 'english';
+  if (s === 'qt' || s === 'quant' || s === 'quantitative' || s.startsWith('quant') || s === 'maths' || s === 'math') return 'qt';
+  if (s === 'gk' || s.includes('current') || s.includes('general')) return 'gk';
+  if (s.startsWith('eng') || s === 'rc') return 'english';
+  if (s.startsWith('leg')) return 'legal';
+  if (s.startsWith('log') || s === 'cr' || s === 'lr') return 'logical';
+  return s;
+}
+
 function mean(arr) {
   if (!arr.length) return 0;
   return arr.reduce((a, b) => a + b, 0) / arr.length;
@@ -320,7 +331,8 @@ export function computePerformanceDimensions({
   const sectionVolume = {};
   for (const d of dailyLogs) {
     for (const [k, v] of Object.entries(d.section_counts || {})) {
-      sectionVolume[k] = (sectionVolume[k] || 0) + Number(v || 0);
+      const ck = canonicalSectionKey(k);
+      sectionVolume[ck] = (sectionVolume[ck] || 0) + Number(v || 0);
     }
   }
 
@@ -385,7 +397,7 @@ export function computePerformanceDimensions({
   // Section-wise daily practice accuracy rollup from public.section_performance
   const dailyPracticeAccuracy = {};
   for (const sp of sectionPerformance || []) {
-    const k = String(sp.section_key || '').toLowerCase();
+    const k = canonicalSectionKey(sp.section_key);
     if (!k) continue;
     if (!dailyPracticeAccuracy[k]) dailyPracticeAccuracy[k] = { attempted: 0, correct: 0, wrong: 0 };
     dailyPracticeAccuracy[k].attempted += Number(sp.attempted || 0);
@@ -405,10 +417,11 @@ export function computePerformanceDimensions({
 
   const bySection = {};
   for (const r of comparableResults) {
-    if (!bySection[r.section_key]) {
-      bySection[r.section_key] = { label: r.section_label || r.section_key, scores: [], accuracies: [], attemptRates: [], times: [] };
+    const sk = canonicalSectionKey(r.section_key);
+    if (!bySection[sk]) {
+      bySection[sk] = { label: r.section_label || sk, scores: [], accuracies: [], attemptRates: [], times: [] };
     }
-    const b = bySection[r.section_key];
+    const b = bySection[sk];
     b.scores.push(Number(r.marks || 0));
     b.accuracies.push(Number(r.accuracy || 0));
     b.attemptRates.push(Number(r.attempt_rate || 0));
@@ -444,7 +457,7 @@ export function computePerformanceDimensions({
   let balanceDeviation = 0;
   const practiceBalanceDetail = bpSections.map((s) => {
     const targetPct = round2((Number(s.questions || 0) / bpTotalQ) * 100);
-    const actualQ = sectionVolume[s.key] || 0;
+    const actualQ = sectionVolume[canonicalSectionKey(s.key)] || 0;
     const actualPct = totalQuestions > 0 ? round2((actualQ / totalQuestions) * 100) : 0;
     balanceDeviation += Math.abs(targetPct - actualPct);
     return { key: s.key, label: s.label, target_pct: targetPct, actual_pct: actualPct, actual_questions: actualQ, gap_pct: round2(actualPct - targetPct) };
@@ -688,9 +701,10 @@ export function computeAdvancedDetectors({
         : `${missingTiming} mock(s) lack section timing; ${incompleteAutopsies} mock(s) await autopsy completion.`
   });
 
-  // 12. Goal Realism
+  // 12. Goal Realism (strictly comparable full mocks only — never blends incompatible full mocks)
   const target = Number(profile?.target_score || 110);
-  const fullOnly = mocks.filter((m) => m.mock_type === 'full');
+  const compFullGroup = selectComparableMocks(mocks.filter((m) => m.mock_type === 'full'), mockResults);
+  const fullOnly = compFullGroup.mocks;
   const fullAvg = fullOnly.length ? round2(mean(fullOnly.map((m) => Number(m.net_score || 0)))) : null;
   const gapToTarget = fullAvg !== null ? round2(target - fullAvg) : null;
   detectors.push({
@@ -707,8 +721,8 @@ export function computeAdvancedDetectors({
   return detectors;
 }
 
-export function computeWeeklyDiscovery({ mocks, errorLogs, dimensions, consistency }) {
-  const full = [...mocks].filter((m) => m.mock_type === 'full').sort((a, b) => String(a.mock_date).localeCompare(String(b.mock_date)));
+export function computeWeeklyDiscovery({ mocks, mockResults = [], errorLogs, dimensions, consistency }) {
+  const full = selectComparableMocks(mocks.filter((m) => m.mock_type === 'full'), mockResults).mocks;
   if (full.length >= 3) {
     const last3 = full.slice(-3);
     if (last3[2].accuracy > last3[0].accuracy + 3) {
@@ -834,9 +848,10 @@ export function computePersonalPerformanceTwin({ dailyLogs, mocks, mockResults, 
   }));
 
   const secProgress = {};
-  for (const r of mockResults) {
-    if (!secProgress[r.section_key]) secProgress[r.section_key] = { label: r.section_label || r.section_key, marks: [] };
-    secProgress[r.section_key].marks.push(Number(r.marks || 0));
+  for (const r of compResults) {
+    const sk = canonicalSectionKey(r.section_key);
+    if (!secProgress[sk]) secProgress[sk] = { label: r.section_label || sk, marks: [] };
+    secProgress[sk].marks.push(Number(r.marks || 0));
   }
   const sectionDeltas = Object.entries(secProgress).filter(([, v]) => v.marks.length >= 2).map(([key, v]) => ({
     key, label: v.label, first: v.marks[0], latest: v.marks[v.marks.length - 1], delta: round2(v.marks[v.marks.length - 1] - v.marks[0])
@@ -882,9 +897,19 @@ export function computePersonalPerformanceTwin({ dailyLogs, mocks, mockResults, 
   };
 }
 
-export function computeMockAutopsy(mock, sections, linkedErrors, allMocks) {
-  const comparable = allMocks
-    .filter((m) => m.id !== mock.id && m.mock_type === mock.mock_type && String(m.mock_date) <= String(mock.mock_date))
+export function computeMockAutopsy(mock, sections, linkedErrors, allMocks, allMockResults = []) {
+  const resultsByMockId = new Map();
+  for (const r of allMockResults || []) {
+    if (!r.mock_id) continue;
+    if (!resultsByMockId.has(r.mock_id)) resultsByMockId.set(r.mock_id, []);
+    resultsByMockId.get(r.mock_id).push(r);
+  }
+  if (mock?.id && Array.isArray(sections) && sections.length && !resultsByMockId.has(mock.id)) {
+    resultsByMockId.set(mock.id, sections);
+  }
+  const targetSig = getMockComparabilitySignature(mock, resultsByMockId);
+  const comparable = (allMocks || [])
+    .filter((m) => m.id !== mock.id && getMockComparabilitySignature(m, resultsByMockId) === targetSig && String(m.mock_date) <= String(mock.mock_date))
     .sort((a, b) => String(b.mock_date).localeCompare(String(a.mock_date)));
   const prev = comparable[0] || null;
   const strategicFlags = [];
@@ -952,7 +977,7 @@ export function computeV8QuestionAnalytics({
   }));
 
   for (const q of qList) {
-    const sec = String(q.section || '').toLowerCase();
+    const sec = canonicalSectionKey(q.section);
     const out = String(q.outcome || '').toLowerCase();
     if (out === 'correct') totalCorrect++;
     else if (out === 'wrong') totalWrong++;
