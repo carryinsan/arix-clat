@@ -55,7 +55,7 @@ export function renderSettings(root, state, app) {
           <!-- Up to 7 Free OpenRouter Keys -->
           <div class="stepper-card">
             <h4 style="margin-bottom:4px;">2. OpenRouter Free Keys (Max 7 · Smart Rotation)</h4>
-            <p class="tiny muted" style="margin-bottom:10px;">Auto-rotates across fast free OpenRouter models (<code>nvidia/nemotron-3.5-lightning:free</code> with instant failover to Gemma 4 &amp; Free Router). Paste 1–7 keys below — new keys are added alongside your saved keys without erasing existing ones.</p>
+            <p class="tiny muted" style="margin-bottom:10px;">Auto-rotates across fast free OpenRouter models (<code>google/gemma-4-31b-it:free</code> with instant failover to Gemma 4 26B, Nemotron 3.5 &amp; Free Router). Paste 1–7 keys below — new keys are added alongside your saved keys without erasing existing ones.</p>
             ${
               (p.openrouter_keys_status || []).length
                 ? `<div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:10px;">

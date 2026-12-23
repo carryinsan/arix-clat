@@ -25,6 +25,14 @@ export async function runPreparationAI({
   const startedAt = Date.now();
   const systemPrompt = buildRoleSystemPrompt(role);
 
+  const validateResponse = role === 'practice_generator'
+    ? (rawContent) => {
+        const h = healJsonOutput(rawContent);
+        const { normalized } = normalizeRoleOutput('practice_generator', h.data, h.rawText, context);
+        return Boolean(normalized && normalized.passage && normalized.passage.length >= 60 && Array.isArray(normalized.items) && normalized.items.length >= 1);
+      }
+    : null;
+
   const orRes = await callOpenRouterSmart({
     keys: openRouterKeys,
     userId,
@@ -35,7 +43,8 @@ export async function runPreparationAI({
     maxTokens,
     temperature,
     timeoutMs,
-    deadlineMs: deadlineMs || (Date.now() + timeoutMs)
+    deadlineMs: deadlineMs || (Date.now() + timeoutMs),
+    validateResponse
   });
 
   const latencyMs = Date.now() - startedAt;

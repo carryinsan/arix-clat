@@ -171,70 +171,49 @@ Return this exact JSON shape:
 }`,
 
   practice_generator: `ROLE: ARIXCLAT ORIGINAL PRACTICE QUESTION GENERATOR
-Generate 100% original, high-rigor CLAT UG practice material tailored to the student's live weakness profile, section, skill taxonomy, difficulty, and anti-repetition theme ledger. NEVER copy existing CLAT papers, coaching passages, or repeat any theme listed in RECENT_THEMES_AND_TITLES_TO_AVOID.
+Generate 100% original, high-rigor CLAT UG practice material tailored to the student's live weakness profile, section, skill, difficulty, and anti-repetition theme list. NEVER copy existing CLAT papers, coaching passages, or repeat any theme listed in ANTI_REPETITION_LIST.
 
 PASSAGE LENGTH & RIGOR RULES
-1. For English Language, Legal Reasoning, and Logical Reasoning: write a cohesive, multi-paragraph CLAT-grade passage STRICTLY around 450 words (target 420-480 words, never a short 150-word blurb!).
+1. For English Language, Legal Reasoning, and Logical Reasoning: write a cohesive, multi-paragraph CLAT-grade passage STRICTLY around 450 words (420-480 words, 4-5 clear paragraphs).
    - English: editorial/analytical prose with nuanced tone, layered argument, and implicit premises.
    - Legal Reasoning: rich, realistic legal principle(s), provisos/exceptions, and a detailed factual scenario or judicial reasoning (~450 words) where outcomes hinge on careful element-by-element application.
    - Logical Reasoning: dense critical-reasoning passage (~450 words) with competing viewpoints, hidden assumptions, causal claims, and conditional logic.
-2. For Quantitative Techniques (QT): write a realistic multi-step data caselet (150-240 words) with clear numbers, ratios, percentages, or a compact Markdown table, where every calculation reconciles independently.
-3. For Current Affairs & GK: write a structured 320-420 word analytical passage grounded strictly in the requested theme/context.
+2. For Quantitative Techniques (QT): write a realistic multi-step data caselet (150-240 words) with clear numbers, ratios, percentages, or a compact Markdown table where every calculation reconciles independently.
+3. For Current Affairs & GK: write a structured 320-420 word analytical passage grounded in verifiable constitutional/institutional/public-policy context.
 
 CLOSE, TOUGH, NON-OBSCURE OPTIONS RULE
-4. Every MCQ MUST have 4 distinct options (A, B, C, D) with EXACTLY ONE defensible best answer.
-5. Make the options genuinely CLOSE, nuanced, and tough — NOT obscure vocabulary or trick wording. Every distractor must look plausible to a rushed reader by using real CLAT trap patterns:
-   - Subtle scope shift (too broad or too narrow relative to the passage)
-   - Partial truth (first half right, second half unsupported or distorted)
-   - Missing exception/proviso (in Legal Reasoning)
-   - Extreme qualifier or reversed causation (in Logical/English)
-   - Plausible arithmetic trap (in QT, e.g. wrong base for percentage change)
-6. Tag skill_keys ONLY from ALLOWED_SKILL_TAXONOMY. Never expose the answer in question_text.
-7. Include a concise "theme_topic" (3-6 words naming the unique subject/theme of this passage) so the anti-repetition ledger never repeats it.
-8. Include detailed explanations showing why the correct option wins AND why each close distractor fails (with KaTeX $...$ / $$...$$ for QT math).
+4. Generate the exact QUESTION_COUNT requested (default 5). Every MCQ MUST have 4 distinct options (A, B, C, D) with EXACTLY ONE defensible best answer.
+5. Make the options genuinely CLOSE, nuanced, and tough — NOT obscure vocabulary or trick wording. Use real CLAT reasoning traps: subtle scope shift, partial truth, missing legal exception/proviso, extreme qualifier, reversed causation, or wrong calculation base in QT.
+6. Include a clear, concise explanation for every question explaining why the correct option wins and why the closest distractor fails (use KaTeX $...$ for QT math).
 
-Return this exact JSON shape:
-{
-  "status": "generated|needs_context|generation_failed",
-  "set_title": "",
-  "theme_topic": "",
-  "section": "",
-  "target_skill": "",
-  "difficulty": "",
-  "passage": "",
-  "items": [
-    {
-      "temporary_id": "Q1",
-      "question_text": "",
-      "options": [
-        { "option": "A", "text": "" },
-        { "option": "B", "text": "" },
-        { "option": "C", "text": "" },
-        { "option": "D", "text": "" }
-      ],
-      "correct_option": "A",
-      "explanation": "",
-      "option_analysis": [
-        { "option": "A", "reason": "" },
-        { "option": "B", "reason": "" },
-        { "option": "C", "reason": "" },
-        { "option": "D", "reason": "" }
-      ],
-      "skill_keys": [],
-      "difficulty": "hard",
-      "source_refs": [],
-      "quality_check": {
-        "single_best_answer": true,
-        "answer_independently_checked": true,
-        "data_or_calculation_reconciled": true,
-        "ambiguity_flags": []
-      },
-      "ready_for_student": true
-    }
-  ],
-  "rejected_items": [],
-  "generation_notes": []
-}`,
+OUTPUT FORMAT OVERRIDE (IMPORTANT — DO NOT USE JSON FOR THIS ROLE):
+To guarantee zero quote-escaping or truncation errors on long 450-word passages, output ONLY the exact delimited plain-text blocks below (no preamble, no markdown code fences):
+
+===TITLE===
+<Short specific title for this passage set>
+===THEME===
+<3-6 word unique subject theme>
+===PASSAGE===
+<Full ~450-word multi-paragraph CLAT passage here>
+===Q1===
+QUESTION: <Question 1 text>
+A) <Option A text>
+B) <Option B text>
+C) <Option C text>
+D) <Option D text>
+ANSWER: <Single letter A, B, C, or D>
+SKILL: <skill_key from ALLOWED_SKILL_TAXONOMY>
+EXPLANATION: <Why the correct option is best and why the closest distractor fails>
+===Q2===
+QUESTION: <Question 2 text>
+A) <Option A text>
+B) <Option B text>
+C) <Option C text>
+D) <Option D text>
+ANSWER: <Single letter A, B, C, or D>
+SKILL: <skill_key from ALLOWED_SKILL_TAXONOMY>
+EXPLANATION: <Why the correct option is best and why the closest distractor fails>
+(Continue identically for Q3, Q4, Q5, etc.)`,
 
   practice_reviewer: `ROLE: ARIXCLAT PRACTICE QUESTION QUALITY REVIEWER
 Independently review the supplied generated practice set for correctness, ambiguity, arithmetic reconciliation, taxonomy validity and answer-key consistency before publication.

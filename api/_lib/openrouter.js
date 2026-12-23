@@ -1,14 +1,14 @@
-// Smart 7-Key Rotating OpenRouter Client with Automatic Fast Free-Tier Model Cascade
-// Primary: nvidia/nemotron-3.5-lightning:free (30B-A3B MoE, ultra-fast, 1M context)
-// Fallbacks: google/gemma-4-31b-it:free -> google/gemma-4-26b-a4b-it:free -> nvidia/nemotron-3.5-super-vl:free -> openrouter/free
+// Smart 7-Key Rotating OpenRouter Client with Automatic Fast Free-Tier Model Cascade & Response Validation Failover
+// Primary: google/gemma-4-31b-it:free (fast, zero hidden reasoning-token waste, high CLAT reading/reasoning rigor)
+// Cascade: google/gemma-4-31b-it:free -> google/gemma-4-26b-a4b-it:free -> nvidia/nemotron-3.5-lightning:free -> nvidia/nemotron-3.5-super-vl:free -> openrouter/free
 // STRICT SEPARATION: Never uses user's Groq key (Groq is strictly reserved for AI Analyst).
 
 export const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
-export const OPENROUTER_MODEL = 'nvidia/nemotron-3.5-lightning:free';
+export const OPENROUTER_MODEL = 'google/gemma-4-31b-it:free';
 export const OPENROUTER_FALLBACK_MODELS = [
-  'nvidia/nemotron-3.5-lightning:free',
   'google/gemma-4-31b-it:free',
   'google/gemma-4-26b-a4b-it:free',
+  'nvidia/nemotron-3.5-lightning:free',
   'nvidia/nemotron-3.5-super-vl:free',
   'openrouter/free'
 ];
@@ -28,7 +28,6 @@ export function sanitizeOpenRouterKeys(rawKeys) {
   const seen = new Set();
   const clean = [];
   for (const item of rawKeys) {
-    // Also split in case multiple keys were pasted together with newlines, commas, spaces, or semicolons
     const parts = String(item || '').split(/[\s,;]+/);
     for (const part of parts) {
       const trimmed = part.trim();
@@ -103,8 +102,6 @@ export async function rankOpenRouterKeys(keys = [], redis = null) {
     })
   );
 
-  // Healthy keys first: sorted by fewest used_today, then oldest last_used_at (even distribution!)
-  // Cooldown keys last: sorted by soonest cooldown expiry
   scored.sort((a, b) => {
     if (a.inCooldown !== b.inCooldown) return a.inCooldown ? 1 : -1;
     if (!a.inCooldown) {
@@ -123,9 +120,10 @@ export async function callOpenRouterSmart({
   redis = null,
   temperature = 0.35,
   maxTokens = 1600,
-  timeoutMs = 26000,
+  timeoutMs = 36000,
   deadlineMs = Date.now() + timeoutMs,
   models = OPENROUTER_FALLBACK_MODELS,
+  validateResponse = null,
   fetchImpl = globalThis.fetch
 }) {
   const ranked = await rankOpenRouterKeys(keys, redis);
@@ -137,13 +135,12 @@ export async function callOpenRouterSmart({
   let lastError = 'Study AI unavailable';
   const attemptedSlots = [];
 
-  // Build smart (key, model) attempt plan:
-  // First pass rotates across healthy keys on primary fast model; if all fail or time out, cascades across fast fallback free models!
   const healthyKeys = ranked.filter((r) => !r.inCooldown);
   const activeKeys = healthyKeys.length ? healthyKeys : ranked;
 
+  // Smart interleaved attempt plan:
+  // Try primary model on healthiest key, then if rate-limited try next key, else cascade quickly across fast free models!
   const attempts = [];
-  // Try primary model across up to 2 healthiest keys, then cascade across fallback models rotating keys evenly
   for (let mIdx = 0; mIdx < modelChain.length; mIdx++) {
     const model = modelChain[mIdx];
     if (mIdx === 0) {
@@ -160,7 +157,7 @@ export async function callOpenRouterSmart({
     const { candidate, model } = attempts[aIdx];
     const now = Date.now();
     const remaining = deadlineMs - now;
-    if (remaining < 1800) {
+    if (remaining < 2000) {
       lastError = 'Execution budget reached';
       break;
     }
@@ -170,8 +167,8 @@ export async function callOpenRouterSmart({
     }
 
     const controller = new AbortController();
-    // Tight per-attempt timeout (max 14s) so a slow upstream model fails over immediately instead of triggering Vercel 504!
-    const perTryMs = Math.max(4500, Math.min(14000, remaining - 400));
+    // Cap each attempt at 18s so up to 2-3 models can be tried cleanly inside Vercel's 52s budget
+    const perTryMs = Math.max(5000, Math.min(18000, remaining - 500));
     const timeout = setTimeout(() => controller.abort(), perTryMs);
 
     try {
@@ -187,13 +184,28 @@ export async function callOpenRouterSmart({
         temperature,
         max_tokens: maxTokens
       };
+      // For NVIDIA Nemotron reasoning models, suppress hidden reasoning burn so tokens go directly into the answer
+      if (model.includes('nemotron')) {
+        reqBody.reasoning = { effort: 'low', exclude: true };
+      }
 
-      const res = await fetchImpl(OPENROUTER_API_URL, {
+      let res = await fetchImpl(OPENROUTER_API_URL, {
         method: 'POST',
         headers: reqHeaders,
         body: JSON.stringify(reqBody),
         signal: controller.signal
       });
+
+      // If upstream rejects optional reasoning field with 400, retry cleanly without it
+      if (res.status === 400 && reqBody.reasoning) {
+        delete reqBody.reasoning;
+        res = await fetchImpl(OPENROUTER_API_URL, {
+          method: 'POST',
+          headers: reqHeaders,
+          body: JSON.stringify(reqBody),
+          signal: controller.signal
+        });
+      }
       clearTimeout(timeout);
 
       if (!res.ok) {
@@ -203,7 +215,6 @@ export async function callOpenRouterSmart({
           if (ej?.error?.message) errMsg = `HTTP ${res.status}: ${String(ej.error.message).slice(0, 140)}`;
         } catch {}
 
-        // Only penalize the API key itself on auth/rate-limit/quota errors (401/402/403/429), NOT on model-specific 404/502/503!
         if ([401, 402, 403, 429].includes(res.status)) {
           const retryAfterSec = Number(res.headers?.get?.('retry-after') || 0);
           let cooldownMs = 30 * 1000;
@@ -229,14 +240,20 @@ export async function callOpenRouterSmart({
 
       const json = await res.json();
       const msgObj = json?.choices?.[0]?.message || {};
-      let content = String(msgObj.content || '').trim();
+      const content = String(msgObj.content || '').trim();
       if (!content) {
-        const alt = String(msgObj.reasoning || msgObj.reasoning_content || '').trim();
-        if (alt) content = alt;
-      }
-      if (!content) {
-        lastError = 'Empty completion';
+        lastError = `Empty content from ${model}`;
         continue;
+      }
+
+      // If caller provided a response validator (e.g. practice set must contain passage + questions),
+      // fail over automatically to the next model if this model returned unusable output!
+      if (typeof validateResponse === 'function') {
+        const isValid = validateResponse(content);
+        if (!isValid) {
+          lastError = `Unparseable output from ${model}`;
+          continue;
+        }
       }
 
       await writeKeyHealth(redis, candidate.fp, {
@@ -259,8 +276,7 @@ export async function callOpenRouterSmart({
       };
     } catch (err) {
       clearTimeout(timeout);
-      lastError = err?.name === 'AbortError' ? 'Upstream timeout — switching to faster free model' : err?.message || 'Request failed';
-      // Short 15s cooldown only on non-abort network errors
+      lastError = err?.name === 'AbortError' ? `Timeout on ${model}` : err?.message || 'Request failed';
       if (err?.name !== 'AbortError') {
         await writeKeyHealth(redis, candidate.fp, {
           ...candidate.health,

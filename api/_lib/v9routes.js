@@ -731,9 +731,9 @@ export async function handleV9Routes({
       userId: auth.userId || auth.profile?.user_id || '',
       db,
       context: { section, skill_key: targetSkill?.key || null, difficulty },
-      maxTokens: 2500,
+      maxTokens: 3200,
       temperature: 0.5,
-      timeoutMs: 36000,
+      timeoutMs: 44000,
       deadlineMs: requestDeadlineMs
     });
 
