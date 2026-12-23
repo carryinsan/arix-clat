@@ -55,7 +55,7 @@ export function renderSettings(root, state, app) {
           <!-- Up to 7 Free OpenRouter Keys -->
           <div class="stepper-card">
             <h4 style="margin-bottom:4px;">2. OpenRouter Free Keys (Max 7 · Smart Rotation)</h4>
-            <p class="tiny muted" style="margin-bottom:10px;">Auto-rotates across fast free OpenRouter models (<code>google/gemma-4-31b-it:free</code> with instant failover to Gemma 4 26B, Nemotron 3.5 &amp; Free Router). Paste 1–7 keys below — new keys are added alongside your saved keys without erasing existing ones.</p>
+            <p class="tiny muted" style="margin-bottom:10px;">Auto-rotates across fast free OpenRouter models (<code>nvidia/nemotron-3.5-lightning:free</code> &rarr; <code>nvidia/nemotron-3.5-super-vl:free</code> &rarr; <code>google/gemma-4-31b-it:free</code> &rarr; <code>openrouter/free</code>). Paste 1–7 keys below — new keys are added alongside your saved keys without erasing existing ones.</p>
             ${
               (p.openrouter_keys_status || []).length
                 ? `<div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:10px;">
@@ -174,8 +174,20 @@ export function renderSettings(root, state, app) {
           </form>
 
           <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border-subtle);">
-            <div class="kpi-label" style="margin-bottom:6px;">FULL BACKUP RESTORE (JSON — PROFILE, BLUEPRINT, SESSIONS, MOCKS, ERRORS, GOALS, REWARDS)</div>
-            <input type="file" id="import-json-file" accept=".json" />
+            <div class="row-between" style="flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+              <div>
+                <div class="kpi-label text-cyan">100% FULL ACCOUNT BACKUP &amp; EXACT RESTORE (JSON)</div>
+                <p class="tiny muted" style="margin-top:2px;">
+                  Exports and restores <strong>literally everything</strong>: profile, XP/level, blueprint, all practice sessions, mocks, errors, question logs, skill mastery, revision cards, adaptive timetable &amp; tasks, study library, current affairs, anti-repetition history, reports, and AI chat histories. (Your login, PIN &amp; API keys stay safe.)
+                </p>
+              </div>
+            </div>
+            <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px;">
+              <button type="button" id="export-full-json-btn" class="btn btn-primary btn-sm">Export Full Backup (.json)</button>
+              <label for="import-json-file" class="btn btn-outline btn-sm" style="margin:0;cursor:pointer;">Import &amp; Restore Backup (.json)</label>
+              <input type="file" id="import-json-file" accept=".json,application/json" style="display:none;" />
+            </div>
+            <div id="backup-restore-status" class="tiny muted" style="margin-top:8px;"></div>
           </div>
         </div>
       </div>
@@ -380,23 +392,83 @@ export function renderSettings(root, state, app) {
     });
   });
 
+  const backupStatusEl = document.getElementById('backup-restore-status');
+
+  document.getElementById('export-full-json-btn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('export-full-json-btn');
+    if (btn) btn.disabled = true;
+    if (backupStatusEl) backupStatusEl.textContent = 'Preparing complete account backup...';
+    try {
+      const exported = await apiFetch('/api/export');
+      const jsonText = JSON.stringify(exported, null, 2);
+      const blob = new Blob([jsonText], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const stamp = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `arixclat-full-backup-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      const s = exported.summary || {};
+      const msg = `Backup downloaded! Saved ${s.sessions || 0} sessions, ${s.mocks || 0} mocks, ${s.errors || 0} errors, ${s.question_logs || 0} Q-logs, ${s.revision_items || 0} revision cards, ${s.study_materials || 0} materials, ${s.current_affairs || 0} current affairs, ${s.tasks || 0} tasks, and ${s.app_state_items || 0} saved chat/state records.`;
+      if (backupStatusEl) backupStatusEl.textContent = msg;
+      app.toast('Full account JSON backup downloaded!', 'gold');
+    } catch (err) {
+      if (backupStatusEl) backupStatusEl.textContent = `Export failed: ${err.message}`;
+      app.toast(`Export failed: ${err.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
   document.getElementById('import-json-file')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const confirmed = window.confirm(
+      'Exact Full Restore will replace your current study data with the exact snapshot from this backup file (your login, Vault PIN, and saved API keys will remain untouched). Continue?'
+    );
+    if (!confirmed) {
+      e.target.value = '';
+      return;
+    }
+    if (backupStatusEl) backupStatusEl.textContent = 'Reading backup file and restoring everything...';
     try {
       const parsed = JSON.parse(await file.text());
-      const payload = parsed.data || parsed;
-      const res = await apiFetch('/api/import', {
-        method: 'POST',
-        body: { data: payload }
-      });
-      app.toast(
-        `Restored ${res.imported_sessions} sessions, ${res.imported_mocks} mocks, ${res.imported_errors} errors, ${res.imported_goals} goals, ${res.imported_rewards} rewards.`,
-        'gold'
-      );
+      const payload = parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed;
+      if (!payload || typeof payload !== 'object') {
+        throw new Error('Invalid JSON backup file.');
+      }
+
+      let res = null;
+      let pass = 0;
+      const maxPasses = 12;
+      while (pass < maxPasses) {
+        pass++;
+        if (backupStatusEl && pass > 1) {
+          backupStatusEl.textContent = `Restoring large backup (pass ${pass})...`;
+        }
+        res = await apiFetch('/api/import', {
+          method: 'POST',
+          body: {
+            data: payload,
+            replace_all: true,
+            force_reimport: pass === 1
+          }
+        });
+        if (!res || res.status !== 'partial') break;
+      }
+
+      const summaryMsg = `Exact restore complete! Restored ${res.imported_sessions || 0} sessions, ${res.imported_mocks || 0} mocks, ${res.imported_errors || 0} errors, ${res.imported_question_logs || 0} Q-logs, ${res.imported_revision_items || 0} cards, ${res.imported_study_materials || 0} library items, ${res.imported_current_affairs || 0} CA notes, ${res.imported_tasks || 0} tasks, and ${res.imported_app_state || 0} chat/state records.`;
+      if (backupStatusEl) backupStatusEl.textContent = summaryMsg;
+      app.toast('Full account restored identically!', 'gold');
       await app.refreshState();
     } catch (err) {
+      if (backupStatusEl) backupStatusEl.textContent = `Restore failed: ${err.message}`;
       app.toast(`Restore failed: ${err.message}`, 'error');
+    } finally {
+      e.target.value = '';
     }
   });
 

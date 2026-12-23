@@ -308,7 +308,7 @@ try {
   // 1. OpenRouter Smart 7-Key Rotation, Cooldown & Failover
   await test('OpenRouter sanitizes & caps keys at MAX 7, merges pasted keys, masks safely, and uses fast free-tier cascade', async () => {
     assert.strictEqual(MAX_OPENROUTER_KEYS, 7);
-    assert.strictEqual(OPENROUTER_MODEL, 'google/gemma-4-31b-it:free');
+    assert.strictEqual(OPENROUTER_MODEL, 'nvidia/nemotron-3.5-lightning:free');
 
     const tenKeys = Array.from({ length: 10 }, (_, i) => `sk-or-v1-testkey000000000000${i}`);
     const sanitized = sanitizeOpenRouterKeys(tenKeys);
@@ -347,7 +347,7 @@ try {
       messages: [{ role: 'user', content: 'Hello' }]
     });
     assert.strictEqual(r1.ok, true);
-    assert.strictEqual(r1.model, 'google/gemma-4-31b-it:free');
+    assert.strictEqual(r1.model, 'nvidia/nemotron-3.5-lightning:free');
     assert.ok(r1.content.includes('2222'), 'Should fail over to key #2 (beta)');
 
     const r2 = await callOpenRouterSmart({
@@ -359,7 +359,7 @@ try {
     assert.ok(r2.content.includes('3333'), 'Least-used rotation should pick key #3 (gamma)');
 
     for (const c of env.openRouterCalls) {
-      assert.strictEqual(c.model, 'google/gemma-4-31b-it:free');
+      assert.strictEqual(c.model, 'nvidia/nemotron-3.5-lightning:free');
     }
   });
 
@@ -505,7 +505,7 @@ try {
     assert.ok(!bootStr.includes('sk-or-v1-or1secret'), 'Bootstrap leaked OpenRouter key!');
     assert.strictEqual(boot.body.profile.has_custom_groq_key, true);
     assert.strictEqual(boot.body.profile.openrouter_key_count, 3);
-    assert.strictEqual(boot.body.profile.openrouter_model, 'google/gemma-4-31b-it:free');
+    assert.strictEqual(boot.body.profile.openrouter_model, 'nvidia/nemotron-3.5-lightning:free');
 
     const exp = await callApi('GET', '/api/export', { cookies: cookieA });
     assert.strictEqual(exp.status, 200);
@@ -626,7 +626,7 @@ try {
     });
     assert.strictEqual(tLock.status, 200, JSON.stringify(tLock.body));
     assert.strictEqual(tLock.body.entry?.model, 'Live Study AI', `Model name must not leak to UI: ${JSON.stringify(tLock.body)}`);
-    assert.strictEqual(env.openRouterCalls[env.openRouterCalls.length - 1].body.model, 'google/gemma-4-31b-it:free');
+    assert.strictEqual(env.openRouterCalls[env.openRouterCalls.length - 1].body.model, 'nvidia/nemotron-3.5-lightning:free');
     const lastSys = env.openRouterCalls[env.openRouterCalls.length - 1].body.messages[0].content;
     assert.ok(lastSys.toUpperCase().includes('LOCKED'), 'System prompt must enforce LOCKED TEST MODE');
 

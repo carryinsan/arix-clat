@@ -392,18 +392,19 @@ export function parseStructuredPracticeText(rawText = '', context = {}) {
     const items = [];
     for (let i = 0; i < qBlocks.length; i++) {
       const blk = qBlocks[i];
-      const qMatch = blk.match(/(?:^|\n)\s*(?:QUESTION|Q\d*|PROMPT)\s*[:.]\s*([\s\S]*?)(?=\n\s*\(?A\s*[).:\-])/i);
-      const qText = qMatch ? qMatch[1].trim() : blk.split(/\n\s*\(?A\s*[).:\-]/i)[0].replace(/^(?:QUESTION|Q\d*)\s*[:.]\s*/i, '').trim();
+      const optPrefix = '(?:^|\\n)\\s*(?:[-*•]\\s*)?(?:\\*\\*)?(?:Option\\s+)?\\(?';
+      const optSuffix = '\\s*\\)?[).:\\-](?:\\*\\*)?\\s*';
+      const qSplitRe = new RegExp(`${optPrefix}A${optSuffix}`, 'i');
+      const qText = blk.split(qSplitRe)[0].replace(/^(?:[-*•]\s*)?(?:\*\*)?(?:QUESTION|Q\d*|PROMPT)\s*(?:\*\*)?[:.\-]\s*(?:\*\*)?/i, '').replace(/\*\*$/g, '').trim();
+      const optA = blk.match(new RegExp(`${optPrefix}A${optSuffix}([\\s\\S]*?)(?=${optPrefix}B${optSuffix})`, 'i'))?.[1]?.trim() || '';
+      const optB = blk.match(new RegExp(`${optPrefix}B${optSuffix}([\\s\\S]*?)(?=${optPrefix}C${optSuffix})`, 'i'))?.[1]?.trim() || '';
+      const optC = blk.match(new RegExp(`${optPrefix}C${optSuffix}([\\s\\S]*?)(?=${optPrefix}D${optSuffix})`, 'i'))?.[1]?.trim() || '';
+      const optD = blk.match(new RegExp(`${optPrefix}D${optSuffix}([\\s\\S]*?)(?=\\n\\s*(?:[-*•]\\s*)?(?:\\*\\*)?(?:ANSWER|CORRECT|KEY|SKILL|EXPLANATION|RATIONALE)\\s*(?:\\*\\*)?[:.\\-]|$)`, 'i'))?.[1]?.trim() || '';
 
-      const optA = blk.match(/(?:^|\n)\s*\(?A\s*[).:\-]\s*([\s\S]*?)(?=\n\s*\(?B\s*[).:\-])/i)?.[1]?.trim() || '';
-      const optB = blk.match(/(?:^|\n)\s*\(?B\s*[).:\-]\s*([\s\S]*?)(?=\n\s*\(?C\s*[).:\-])/i)?.[1]?.trim() || '';
-      const optC = blk.match(/(?:^|\n)\s*\(?C\s*[).:\-]\s*([\s\S]*?)(?=\n\s*\(?D\s*[).:\-])/i)?.[1]?.trim() || '';
-      const optD = blk.match(/(?:^|\n)\s*\(?D\s*[).:\-]\s*([\s\S]*?)(?=\n\s*(?:ANSWER|CORRECT|KEY|SKILL|EXPLANATION|RATIONALE)\s*[:.]|$)/i)?.[1]?.trim() || '';
-
-      const ansRaw = blk.match(/(?:^|\n)\s*(?:ANSWER|CORRECT(?:\s+OPTION|\s+ANSWER)?|KEY)\s*[:.]\s*([^\n]+)/i)?.[1]?.trim() || 'A';
-      const ansLetter = (ansRaw.toUpperCase().match(/\b([A-D])\b/) || ansRaw.toUpperCase().match(/^([A-D])/))?.[1] || 'A';
-      const skillRaw = blk.match(/(?:^|\n)\s*SKILL\s*[:.]\s*([^\n]+)/i)?.[1]?.trim() || '';
-      const expRaw = blk.match(/(?:^|\n)\s*(?:EXPLANATION|RATIONALE|REASON)\s*[:.]\s*([\s\S]*?)$/i)?.[1]?.trim() || 'Review the passage evidence supporting the best answer.';
+      const ansRaw = blk.match(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?(?:ANSWER|CORRECT(?:\s+OPTION|\s+ANSWER)?|KEY)\s*(?:\*\*)?[:.\-]\s*(?:\*\*)?([^\n]+)/i)?.[1]?.trim() || 'A';
+      const ansLetter = (ansRaw.toUpperCase().match(/\b([A-D])\b/) || ansRaw.toUpperCase().match(/\(?([A-D])\)?/))?.[1] || 'A';
+      const skillRaw = blk.match(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?SKILL\s*(?:\*\*)?[:.\-]\s*(?:\*\*)?([^\n*]+)/i)?.[1]?.trim() || '';
+      const expRaw = blk.match(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?(?:EXPLANATION|RATIONALE|REASON)\s*(?:\*\*)?[:.\-]\s*(?:\*\*)?([\s\S]*?)$/i)?.[1]?.trim() || 'Review the passage evidence supporting the best answer.';
 
       if (qText && optA && optB && optC && optD) {
         const sk = validSkillOrNull(skillRaw) || validSkillOrNull(context.skill_key) || null;
@@ -456,10 +457,10 @@ export function parseStructuredPracticeText(rawText = '', context = {}) {
     const items = [];
 
     for (const blk of chunks) {
-      const optA = blk.match(/(?:^|\n)\s*(?:\*\*)?\(?A\s*[).:\-](?:\*\*)?\s*([\s\S]*?)(?=\n\s*(?:\*\*)?\(?B\s*[).:\-])/i)?.[1]?.trim() || '';
-      const optB = blk.match(/(?:^|\n)\s*(?:\*\*)?\(?B\s*[).:\-](?:\*\*)?\s*([\s\S]*?)(?=\n\s*(?:\*\*)?\(?C\s*[).:\-])/i)?.[1]?.trim() || '';
-      const optC = blk.match(/(?:^|\n)\s*(?:\*\*)?\(?C\s*[).:\-](?:\*\*)?\s*([\s\S]*?)(?=\n\s*(?:\*\*)?\(?D\s*[).:\-])/i)?.[1]?.trim() || '';
-      const optD = blk.match(/(?:^|\n)\s*(?:\*\*)?\(?D\s*[).:\-](?:\*\*)?\s*([\s\S]*?)(?=\n\s*(?:\*\*)?(?:Answer|Correct|Explanation|Rationale)|$)/i)?.[1]?.trim() || '';
+      const optA = blk.match(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?(?:Option\s+)?\(?A\s*\)?[).:\-](?:\*\*)?\s*([\s\S]*?)(?=\n\s*(?:[-*•]\s*)?(?:\*\*)?(?:Option\s+)?\(?B\s*\)?[).:\-])/i)?.[1]?.trim() || '';
+      const optB = blk.match(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?(?:Option\s+)?\(?B\s*\)?[).:\-](?:\*\*)?\s*([\s\S]*?)(?=\n\s*(?:[-*•]\s*)?(?:\*\*)?(?:Option\s+)?\(?C\s*\)?[).:\-])/i)?.[1]?.trim() || '';
+      const optC = blk.match(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?(?:Option\s+)?\(?C\s*\)?[).:\-](?:\*\*)?\s*([\s\S]*?)(?=\n\s*(?:[-*•]\s*)?(?:\*\*)?(?:Option\s+)?\(?D\s*\)?[).:\-])/i)?.[1]?.trim() || '';
+      const optD = blk.match(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?(?:Option\s+)?\(?D\s*\)?[).:\-](?:\*\*)?\s*([\s\S]*?)(?=\n\s*(?:[-*•]\s*)?(?:\*\*)?(?:Answer|Correct|Key|Skill|Explanation|Rationale)|$)/i)?.[1]?.trim() || '';
       if (!optA || !optB || !optC || !optD) continue;
 
       const qText = blk

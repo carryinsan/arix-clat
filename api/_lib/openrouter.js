@@ -1,15 +1,19 @@
 // Smart 7-Key Rotating OpenRouter Client with Automatic Fast Free-Tier Model Cascade & Response Validation Failover
-// Primary: google/gemma-4-31b-it:free (fast, zero hidden reasoning-token waste, high CLAT reading/reasoning rigor)
-// Cascade: google/gemma-4-31b-it:free -> google/gemma-4-26b-a4b-it:free -> nvidia/nemotron-3.5-lightning:free -> nvidia/nemotron-3.5-super-vl:free -> openrouter/free
+// Cascade:
+//   1. nvidia/nemotron-3.5-lightning:free  (ultra-fast 30B-A3B MoE, 1M ctx, native system role)
+//   2. nvidia/nemotron-3.5-super-vl:free   (#1 free capacity 120B-A12B MoE, 1M ctx, native system role)
+//   3. google/gemma-4-31b-it:free          (31B high rigor — auto-merges system->user to avoid Gemma HTTP 400)
+//   4. google/gemma-4-26b-a4b-it:free      (26B-A4B fast MoE — auto-merges system->user to avoid Gemma HTTP 400)
+//   5. openrouter/free                     (OpenRouter official Free Models Router fallback)
 // STRICT SEPARATION: Never uses user's Groq key (Groq is strictly reserved for AI Analyst).
 
 export const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
-export const OPENROUTER_MODEL = 'google/gemma-4-31b-it:free';
+export const OPENROUTER_MODEL = 'nvidia/nemotron-3.5-lightning:free';
 export const OPENROUTER_FALLBACK_MODELS = [
-  'google/gemma-4-31b-it:free',
-  'google/gemma-4-26b-a4b-it:free',
   'nvidia/nemotron-3.5-lightning:free',
   'nvidia/nemotron-3.5-super-vl:free',
+  'google/gemma-4-31b-it:free',
+  'google/gemma-4-26b-a4b-it:free',
   'openrouter/free'
 ];
 export const MAX_OPENROUTER_KEYS = 7;
@@ -89,6 +93,50 @@ async function writeKeyHealth(redis, fp, health) {
   }
 }
 
+// Merge system instructions into the first user message for models (like Google Gemma on AI Studio)
+// that reject role:"system" with HTTP 400 "Developer instruction is not enabled".
+export function mergeSystemIntoUserMessages(messages = []) {
+  const list = Array.isArray(messages) ? messages : [];
+  const sysParts = [];
+  const nonSys = [];
+  for (const m of list) {
+    if (!m || typeof m !== 'object') continue;
+    if (m.role === 'system') {
+      const txt = String(m.content || '').trim();
+      if (txt) sysParts.push(txt);
+    } else {
+      nonSys.push({ role: m.role || 'user', content: String(m.content || '') });
+    }
+  }
+  if (!sysParts.length) return nonSys.length ? nonSys : list;
+  const sysBlock = `SYSTEM INSTRUCTIONS (FOLLOW STRICTLY):\n${sysParts.join('\n\n')}`;
+  if (!nonSys.length) {
+    return [{ role: 'user', content: sysBlock }];
+  }
+  const firstUserIdx = nonSys.findIndex((m) => m.role === 'user');
+  if (firstUserIdx >= 0) {
+    nonSys[firstUserIdx] = {
+      role: 'user',
+      content: `${sysBlock}\n\n---\n\n${nonSys[firstUserIdx].content}`
+    };
+  } else {
+    nonSys.unshift({ role: 'user', content: sysBlock });
+  }
+  return nonSys;
+}
+
+function extractMessageText(field) {
+  if (!field) return '';
+  if (typeof field === 'string') return field.trim();
+  if (Array.isArray(field)) {
+    return field
+      .map((part) => (typeof part === 'string' ? part : String(part?.text || part?.content || '')))
+      .join('\n')
+      .trim();
+  }
+  return '';
+}
+
 // Smart least-used + health-aware + cooldown-respecting key ordering
 export async function rankOpenRouterKeys(keys = [], redis = null) {
   const clean = sanitizeOpenRouterKeys(keys);
@@ -120,7 +168,7 @@ export async function callOpenRouterSmart({
   redis = null,
   temperature = 0.35,
   maxTokens = 1600,
-  timeoutMs = 36000,
+  timeoutMs = 46000,
   deadlineMs = Date.now() + timeoutMs,
   models = OPENROUTER_FALLBACK_MODELS,
   validateResponse = null,
@@ -133,13 +181,15 @@ export async function callOpenRouterSmart({
 
   const modelChain = Array.isArray(models) && models.length ? models : OPENROUTER_FALLBACK_MODELS;
   let lastError = 'Study AI unavailable';
+  let lastStatus = 0;
   const attemptedSlots = [];
+  const attemptsLog = [];
 
   const healthyKeys = ranked.filter((r) => !r.inCooldown);
   const activeKeys = healthyKeys.length ? healthyKeys : ranked;
 
   // Smart interleaved attempt plan:
-  // Try primary model on healthiest key, then if rate-limited try next key, else cascade quickly across fast free models!
+  // Try primary fast model on healthiest key, then if rate-limited try next key, else cascade quickly across fast free models.
   const attempts = [];
   for (let mIdx = 0; mIdx < modelChain.length; mIdx++) {
     const model = modelChain[mIdx];
@@ -157,7 +207,7 @@ export async function callOpenRouterSmart({
     const { candidate, model } = attempts[aIdx];
     const now = Date.now();
     const remaining = deadlineMs - now;
-    if (remaining < 2000) {
+    if (remaining < 2500) {
       lastError = 'Execution budget reached';
       break;
     }
@@ -167,8 +217,8 @@ export async function callOpenRouterSmart({
     }
 
     const controller = new AbortController();
-    // Cap each attempt at 18s so up to 2-3 models can be tried cleanly inside Vercel's 52s budget
-    const perTryMs = Math.max(5000, Math.min(18000, remaining - 500));
+    // Allow up to 28s per model so full 450-word passages + 5 tough questions finish cleanly without premature abort
+    const perTryMs = Math.max(8000, Math.min(28000, remaining - 500));
     const timeout = setTimeout(() => controller.abort(), perTryMs);
 
     try {
@@ -178,14 +228,18 @@ export async function callOpenRouterSmart({
         'HTTP-Referer': 'https://arixclat.vercel.app',
         'X-Title': 'ArixCLAT V9 Adaptive Preparation System'
       };
+      // Google Gemma endpoints reject role:"system" with HTTP 400 "Developer instruction is not enabled"
+      const needsSystemMerge = /gemma/i.test(model);
+      const preparedMessages = needsSystemMerge ? mergeSystemIntoUserMessages(messages) : messages;
+
       const reqBody = {
         model,
-        messages,
+        messages: preparedMessages,
         temperature,
         max_tokens: maxTokens
       };
       // For NVIDIA Nemotron reasoning models, suppress hidden reasoning burn so tokens go directly into the answer
-      if (model.includes('nemotron')) {
+      if (/nemotron/i.test(model)) {
         reqBody.reasoning = { effort: 'low', exclude: true };
       }
 
@@ -196,23 +250,29 @@ export async function callOpenRouterSmart({
         signal: controller.signal
       });
 
-      // If upstream rejects optional reasoning field with 400, retry cleanly without it
-      if (res.status === 400 && reqBody.reasoning) {
-        delete reqBody.reasoning;
+      // Self-heal ANY HTTP 400 (unsupported reasoning field OR unsupported system role) by retrying cleanly
+      if (res.status === 400) {
+        const retryBody = {
+          model,
+          messages: mergeSystemIntoUserMessages(messages),
+          temperature,
+          max_tokens: maxTokens
+        };
         res = await fetchImpl(OPENROUTER_API_URL, {
           method: 'POST',
           headers: reqHeaders,
-          body: JSON.stringify(reqBody),
+          body: JSON.stringify(retryBody),
           signal: controller.signal
         });
       }
       clearTimeout(timeout);
 
       if (!res.ok) {
+        lastStatus = res.status;
         let errMsg = `HTTP ${res.status}`;
         try {
           const ej = await res.json();
-          if (ej?.error?.message) errMsg = `HTTP ${res.status}: ${String(ej.error.message).slice(0, 140)}`;
+          if (ej?.error?.message) errMsg = `HTTP ${res.status}: ${String(ej.error.message).slice(0, 160)}`;
         } catch {}
 
         if ([401, 402, 403, 429].includes(res.status)) {
@@ -235,23 +295,37 @@ export async function callOpenRouterSmart({
           });
         }
         lastError = errMsg;
+        attemptsLog.push(`${model}@slot${candidate.index + 1}:${errMsg}`);
+        // If 401/403 (bad key) and we have no other keys, no point trying more models on the exact same dead key
+        if ((res.status === 401 || res.status === 403) && activeKeys.length === 1) {
+          break;
+        }
         continue;
       }
 
       const json = await res.json();
       const msgObj = json?.choices?.[0]?.message || {};
-      const content = String(msgObj.content || '').trim();
-      if (!content) {
-        lastError = `Empty content from ${model}`;
-        continue;
-      }
+      const primaryContent = extractMessageText(msgObj.content);
+      const reasoningContent = extractMessageText(msgObj.reasoning || msgObj.reasoning_content);
 
-      // If caller provided a response validator (e.g. practice set must contain passage + questions),
-      // fail over automatically to the next model if this model returned unusable output!
+      let chosenContent = primaryContent;
       if (typeof validateResponse === 'function') {
-        const isValid = validateResponse(content);
-        if (!isValid) {
-          lastError = `Unparseable output from ${model}`;
+        if (chosenContent && validateResponse(chosenContent)) {
+          // primary content is valid
+        } else if (reasoningContent && validateResponse(reasoningContent)) {
+          chosenContent = reasoningContent;
+        } else {
+          const reason = chosenContent ? `Unparseable output from ${model}` : `Empty content from ${model}`;
+          lastError = reason;
+          attemptsLog.push(`${model}@slot${candidate.index + 1}:${reason}`);
+          continue;
+        }
+      } else if (!chosenContent) {
+        if (reasoningContent) {
+          chosenContent = reasoningContent;
+        } else {
+          lastError = `Empty content from ${model}`;
+          attemptsLog.push(`${model}@slot${candidate.index + 1}:empty`);
           continue;
         }
       }
@@ -268,7 +342,7 @@ export async function callOpenRouterSmart({
 
       return {
         ok: true,
-        content,
+        content: chosenContent,
         model: json?.model || model,
         keySlot: candidate.index + 1,
         attemptedSlots,
@@ -277,6 +351,7 @@ export async function callOpenRouterSmart({
     } catch (err) {
       clearTimeout(timeout);
       lastError = err?.name === 'AbortError' ? `Timeout on ${model}` : err?.message || 'Request failed';
+      attemptsLog.push(`${model}@slot${candidate.index + 1}:${lastError}`);
       if (err?.name !== 'AbortError') {
         await writeKeyHealth(redis, candidate.fp, {
           ...candidate.health,
@@ -290,7 +365,7 @@ export async function callOpenRouterSmart({
     }
   }
 
-  return { ok: false, error: lastError, model: OPENROUTER_MODEL, attemptedSlots };
+  return { ok: false, error: lastError, status: lastStatus, model: OPENROUTER_MODEL, attemptedSlots, attemptsLog };
 }
 
 export function resetOpenRouterMemoryHealth() {

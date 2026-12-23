@@ -802,11 +802,25 @@ export async function handleV9Routes({
       }
     }
 
+    const rawReason = String(aiRes?.reason || '');
+    let friendlyReason = 'Study AI could not complete the passage right now. Tap Generate again to retry.';
+    if (!openRouterKeys.length) {
+      friendlyReason = 'Add your free Study AI keys in Settings to generate live 450-word passages.';
+    } else if (/HTTP 401|HTTP 403|invalid api key|unauthorized/i.test(rawReason)) {
+      friendlyReason = 'Your saved Study AI key was rejected (401/403). Please verify or re-paste your key in Settings.';
+    } else if (/HTTP 404|data policy|privacy|Free model publication/i.test(rawReason)) {
+      friendlyReason = 'Your free key account needs "Free model publication" enabled at openrouter.ai/settings/privacy so free models can respond.';
+    } else if (/HTTP 429|rate limit|quota/i.test(rawReason)) {
+      friendlyReason = 'Free-tier rate limit reached on your active keys (HTTP 429). Add another free key in Settings or wait ~60 seconds and tap Generate again.';
+    } else if (/Timeout|AbortError|budget/i.test(rawReason)) {
+      friendlyReason = 'The passage took too long to finish on the current free queue. Tap Generate again for an instant retry on the next fast model.';
+    } else if (rawReason) {
+      friendlyReason = `Study AI could not finish this set (${rawReason.replace(/\bsk-[^\s]+/gi, '[key]').slice(0, 120)}). Tap Generate again.`;
+    }
+
     return sendJson(res, 200, {
       generated: false,
-      fallback_reason: openRouterKeys.length
-        ? 'Study AI is temporarily busy. Tap Generate again in a few seconds for a fresh passage.'
-        : 'Add your free Study AI keys in Settings to generate live 450-word passages.',
+      fallback_reason: friendlyReason,
       set: null
     });
   }
