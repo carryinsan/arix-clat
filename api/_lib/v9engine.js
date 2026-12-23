@@ -41,12 +41,22 @@ export function scoreQuestionBundle(rows = [], marking = { positive: 1, negative
     const section = normalizeSectionKey(raw.section || 'general');
     const selected = String(raw.selected_option || '').trim().toUpperCase();
     const correct = String(raw.correct_option || '').trim().toUpperCase();
-    const keyStatus = String(raw.answer_key_status || (correct ? 'verified' : 'pending')).toLowerCase();
+    const rawStatus = String(raw.answer_key_status || '').trim().toLowerCase();
+    const keyStatus = (() => {
+      if (rawStatus === 'official_key' || rawStatus === 'official') return 'official_key';
+      if (rawStatus === 'human_verified' || rawStatus === 'verified') return 'human_verified';
+      if (rawStatus === 'ai_generated') return 'ai_generated';
+      if (rawStatus === 'self_reported') return 'self_reported';
+      if (rawStatus === 'pending' || rawStatus === 'unverified' || rawStatus === 'unverified_pending') return 'unverified_pending';
+      // NEVER auto-promote missing provenance to verified!
+      return correct ? 'self_reported' : 'unverified_pending';
+    })();
+    const scorableStatus = keyStatus !== 'unverified_pending';
     const timeSec = raw.time_seconds !== undefined && raw.time_seconds !== null && raw.time_seconds !== '' ? Math.max(0, Math.round(Number(raw.time_seconds) || 0)) : null;
 
     let outcome = 'skipped';
-    if (keyStatus !== 'verified' || !correct) {
-      // Unverified or low-confidence extraction NEVER becomes a final wrong/correct outcome!
+    if (!scorableStatus || !correct) {
+      // Unverified or pending extraction NEVER becomes a final wrong/correct outcome!
       outcome = 'pending';
       totalPending++;
     } else if (!selected) {
@@ -90,16 +100,24 @@ export function scoreQuestionBundle(rows = [], marking = { positive: 1, negative
       section,
       selected_option: selected || null,
       correct_option: correct || null,
-      answer_key_status: keyStatus === 'verified' && correct ? 'verified' : 'pending',
+      answer_key_status: correct ? keyStatus : 'unverified_pending',
       outcome,
       time_seconds: timeSec,
       skill_key: skillKey,
       topic_key: raw.topic_key ? String(raw.topic_key).slice(0, 80) : null,
-      passage_ref: raw.passage_ref ? String(raw.passage_ref).slice(0, 80) : '',
+      passage_ref: raw.passage_ref ? String(raw.passage_ref).slice(0, 80) : null,
       source_question_ref: raw.source_question_ref ? String(raw.source_question_ref).slice(0, 80) : `Q${qNo}`,
-      difficulty_level: ['easy', 'standard', 'advanced'].includes(String(raw.difficulty_level || '').toLowerCase())
-        ? String(raw.difficulty_level).toLowerCase()
-        : 'standard',
+      difficulty_level: (() => {
+        const dl = String(raw.difficulty_level || '').toLowerCase();
+        if (dl === 'easy') return 'easy';
+        if (dl === 'standard' || dl === 'medium') return 'standard';
+        if (dl === 'advanced' || dl === 'hard') return 'advanced';
+        return null;
+      })(),
+      response_order: raw.response_order ? Number(raw.response_order) : null,
+      first_selected_option: raw.first_selected_option ? String(raw.first_selected_option).trim().toUpperCase().slice(0, 1) : null,
+      passage_word_count: raw.passage_word_count ? Number(raw.passage_word_count) : null,
+      passage_read_seconds: raw.passage_read_seconds !== undefined && raw.passage_read_seconds !== null ? Number(raw.passage_read_seconds) : null,
       confidence_level: confidence,
       primary_error_code: outcome === 'wrong' ? (raw.primary_error_code || 'NOT_SURE') : null,
       secondary_error_code: outcome === 'wrong' ? (raw.secondary_error_code || null) : null,

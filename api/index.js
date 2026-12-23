@@ -594,6 +594,27 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
     }
   }
 
+  async function fetchAllRows(table, baseQuery = '', pageSize = 1000, maxRows = 10000) {
+    const all = [];
+    let offset = 0;
+    let truncated = false;
+    while (all.length < maxRows) {
+      const lim = Math.min(pageSize, maxRows - all.length);
+      const sep = baseQuery ? '&' : '';
+      const q = `${baseQuery}${sep}limit=${lim}&offset=${offset}`;
+      const page = await db.select(table, q).catch(() => []);
+      if (!Array.isArray(page) || page.length === 0) break;
+      all.push(...page);
+      if (page.length < lim) break;
+      offset += page.length;
+      if (all.length >= maxRows) {
+        truncated = true;
+        break;
+      }
+    }
+    return { rows: all, truncated };
+  }
+
   async function buildFullState(useCache = true) {
     if (useCache) {
       const cached = await redis.getJson('arix:cache:bootstrap');
@@ -603,12 +624,12 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
     const [
       profile,
       blueprint,
-      dailyLogs,
-      sessions,
-      sectionPerformance,
-      mocks,
-      mockResults,
-      errorLogs,
+      dailyLogsRes,
+      sessionsRes,
+      sectionPerformanceRes,
+      mocksRes,
+      mockResultsRes,
+      errorLogsRes,
       goals,
       unlockedRewards,
       weeklyReports,
@@ -616,28 +637,28 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       auditRecords,
       claimedRows,
       masteryRecords,
-      questionLogs,
+      questionLogsRes,
       aiHistoryRows,
       tutorHistoryRows,
-      revisionItems,
-      currentAffairs,
+      revisionItemsRes,
+      currentAffairsRes,
       studyMaterials,
       learningEvents,
-      revisionReviews,
-      preparationTasks,
-      errorOccurrences,
-      practiceFingerprints,
+      revisionReviewsRes,
+      preparationTasksRes,
+      errorOccurrencesRes,
+      practiceFingerprintsRes,
       analyticsInterventions,
-      studyTimerSessions
+      studyTimerSessionsRes
     ] = await Promise.all([
       getPrimaryProfile(),
       getActiveBlueprint(),
-      db.select('daily_logs', 'order=log_date.desc&limit=400'),
-      db.select('study_sessions', 'order=created_at.desc&limit=1000'),
-      db.select('section_performance', 'order=period_date.desc&limit=1500').catch(() => []),
-      db.select('mocks', 'order=mock_date.desc,created_at.desc&limit=400'),
-      db.select('mock_results', 'order=created_at.asc&limit=2500'),
-      db.select('error_logs', 'order=error_date.desc,created_at.desc&limit=1500'),
+      fetchAllRows('daily_logs', 'order=log_date.desc', 1000, 3000),
+      fetchAllRows('study_sessions', 'order=created_at.desc', 1000, 5000),
+      fetchAllRows('section_performance', 'order=period_date.desc', 1000, 5000),
+      fetchAllRows('mocks', 'order=mock_date.desc,created_at.desc', 1000, 2000),
+      fetchAllRows('mock_results', 'order=created_at.asc', 1000, 10000),
+      fetchAllRows('error_logs', 'order=error_date.desc,created_at.desc', 1000, 5000),
       db.select('goals', 'order=created_at.desc&limit=100'),
       db.select('rewards', 'order=unlocked_at.desc&limit=200'),
       db.select('weekly_reports', 'order=created_at.desc&limit=40'),
@@ -645,20 +666,76 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       db.select('audit_records', 'order=created_at.desc&limit=80'),
       db.select('app_state_store', 'namespace=eq.weekly_claims&limit=200').catch(() => []),
       db.select('mastery_records', 'order=created_at.desc&limit=500').catch(() => []),
-      db.select('question_logs', 'order=created_at.desc&limit=1000').catch(() => []),
+      fetchAllRows('question_logs', 'order=created_at.desc', 1000, 10000),
       db.select('app_state_store', 'namespace=eq.ai_analyst&state_key=eq.chat_history&limit=1').catch(() => []),
       db.select('app_state_store', 'namespace=eq.ai_tutor&state_key=eq.chat_history&limit=1').catch(() => []),
-      db.select('revision_items', 'state=neq.withdrawn&order=due_date.asc&limit=300').catch(() => []),
-      db.select('current_affairs_items', 'order=published_date.desc,created_at.desc&limit=100').catch(() => []),
+      fetchAllRows('revision_items', 'state=neq.withdrawn&order=due_date.asc', 1000, 3000),
+      fetchAllRows('current_affairs_items', 'order=published_date.desc,created_at.desc', 500, 2000),
       db.select('study_materials', 'order=created_at.desc&limit=60').catch(() => []),
       db.select('learning_events', 'order=event_time.desc&limit=60').catch(() => []),
-      db.select('revision_reviews', 'order=created_at.desc&limit=1500').catch(() => []),
-      db.select('preparation_tasks', 'order=due_date.desc,created_at.desc&limit=500').catch(() => []),
-      db.select('error_occurrences', 'order=occurred_on.desc,created_at.desc&limit=1500').catch(() => []),
-      db.select('practice_fingerprints', 'order=created_at.desc&limit=500').catch(() => []),
-      db.select('analytics_interventions', 'order=created_at.desc&limit=100').catch(() => []),
-      db.select('study_timer_sessions', 'order=started_at.desc&limit=500').catch(() => [])
+      fetchAllRows('revision_reviews', 'order=created_at.desc', 1000, 10000),
+      fetchAllRows('preparation_tasks', 'order=due_date.desc,created_at.desc', 1000, 3000),
+      fetchAllRows('error_occurrences', 'order=occurred_on.desc,created_at.desc', 1000, 10000),
+      fetchAllRows('practice_fingerprints', 'order=created_at.desc', 1000, 3000),
+      db.select('analytics_interventions', 'order=created_at.desc&limit=200').catch(() => []),
+      fetchAllRows('study_timer_sessions', 'order=started_at.desc', 1000, 3000)
     ]);
+    const datasetCoverage = {
+      truncated: Boolean(
+        dailyLogsRes.truncated || sessionsRes.truncated || mocksRes.truncated ||
+        mockResultsRes.truncated || errorLogsRes.truncated || questionLogsRes.truncated ||
+        revisionReviewsRes.truncated
+      ),
+      question_logs_truncated: Boolean(questionLogsRes.truncated),
+      daily_logs_loaded: dailyLogsRes.rows.length,
+      question_logs_loaded: questionLogsRes.rows.length,
+      mocks_loaded: mocksRes.rows.length,
+      error_logs_loaded: errorLogsRes.rows.length,
+      revision_reviews_loaded: revisionReviewsRes.rows.length,
+
+      sessions_loaded: sessionsRes.rows.length,
+
+      tables: {
+
+        daily_logs: { loaded: dailyLogsRes.rows.length, truncated: Boolean(dailyLogsRes.truncated) },
+
+        study_sessions: { loaded: sessionsRes.rows.length, truncated: Boolean(sessionsRes.truncated) },
+
+        mocks: { loaded: mocksRes.rows.length, truncated: Boolean(mocksRes.truncated) },
+
+        mock_results: { loaded: mockResultsRes.rows.length, truncated: Boolean(mockResultsRes.truncated) },
+
+        error_logs: { loaded: errorLogsRes.rows.length, truncated: Boolean(errorLogsRes.truncated) },
+
+        question_logs: { loaded: questionLogsRes.rows.length, truncated: Boolean(questionLogsRes.truncated) },
+
+        revision_items: { loaded: revisionItemsRes.rows.length, truncated: Boolean(revisionItemsRes.truncated) },
+
+        revision_reviews: { loaded: revisionReviewsRes.rows.length, truncated: Boolean(revisionReviewsRes.truncated) },
+
+        preparation_tasks: { loaded: preparationTasksRes.rows.length, truncated: Boolean(preparationTasksRes.truncated) },
+
+        error_occurrences: { loaded: errorOccurrencesRes.rows.length, truncated: Boolean(errorOccurrencesRes.truncated) },
+
+        study_timer_sessions: { loaded: studyTimerSessionsRes.rows.length, truncated: Boolean(studyTimerSessionsRes.truncated) }
+
+      }
+
+    };
+    const dailyLogs = dailyLogsRes.rows;
+    const sessions = sessionsRes.rows;
+    const sectionPerformance = sectionPerformanceRes.rows;
+    const mocks = mocksRes.rows;
+    const mockResults = mockResultsRes.rows;
+    const errorLogs = errorLogsRes.rows;
+    const questionLogs = questionLogsRes.rows;
+    const revisionItems = revisionItemsRes.rows;
+    const currentAffairs = currentAffairsRes.rows;
+    const revisionReviews = revisionReviewsRes.rows;
+    const preparationTasks = preparationTasksRes.rows;
+    const errorOccurrences = errorOccurrencesRes.rows;
+    const practiceFingerprints = practiceFingerprintsRes.rows;
+    const studyTimerSessions = studyTimerSessionsRes.rows;
     const aiHistory = Array.isArray(aiHistoryRows?.[0]?.data?.items) ? aiHistoryRows[0].data.items : [];
     const tutorHistory = Array.isArray(tutorHistoryRows?.[0]?.data?.items) ? tutorHistoryRows[0].data.items : [];
 
@@ -838,6 +915,9 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           mocks: mocksWithSections,
           mockResults,
           errorLogs,
+          errorOccurrences,
+          unlockedRewards,
+          datasetCoverage,
           questionLogs,
           revisionItems,
           revisionReviews,
@@ -1063,41 +1143,114 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       // 1B. TIER-1 ADVANCED ANALYTICS INVESTIGATION, INTERVENTIONS & STUDY TIMER
       if (pathname === '/api/analytics/investigate' && method === 'POST') {
         const body = await parseBody(req);
-        const state = await buildFullState(false);
-        const [revisionReviews, preparationTasks, practiceFingerprints, analyticsInterventions, studyTimerSessions, mockResults] = await Promise.all([
-          db.select('revision_reviews', 'order=created_at.desc&limit=1500').catch(() => []),
-          db.select('preparation_tasks', 'order=due_date.desc,created_at.desc&limit=500').catch(() => []),
-          db.select('practice_fingerprints', 'order=created_at.desc&limit=500').catch(() => []),
-          db.select('analytics_interventions', 'order=created_at.desc&limit=100').catch(() => []),
-          db.select('study_timer_sessions', 'order=started_at.desc&limit=500').catch(() => []),
-          db.select('mock_results', 'order=created_at.asc&limit=2500').catch(() => [])
+        const [
+          profile,
+          blueprint,
+          dailyLogsRes,
+          sessionsRes,
+          mocksRes,
+          mockResultsRes,
+          errorLogsRes,
+          errorOccurrencesRes,
+          unlockedRewards,
+          questionLogsRes,
+          revisionItemsRes,
+          revisionReviewsRes,
+          preparationTasksRes,
+          currentAffairsRes,
+          practiceFingerprintsRes,
+          analyticsInterventions,
+          studyTimerSessionsRes
+        ] = await Promise.all([
+          getPrimaryProfile(),
+          getActiveBlueprint(),
+          fetchAllRows('daily_logs', 'order=log_date.desc', 1000, 3000),
+          fetchAllRows('study_sessions', 'order=created_at.desc', 1000, 5000),
+          fetchAllRows('mocks', 'order=mock_date.desc,created_at.desc', 1000, 2000),
+          fetchAllRows('mock_results', 'order=created_at.asc', 1000, 10000),
+          fetchAllRows('error_logs', 'order=error_date.desc,created_at.desc', 1000, 5000),
+          fetchAllRows('error_occurrences', 'order=occurred_on.desc,created_at.desc', 1000, 10000),
+          db.select('rewards', 'order=unlocked_at.desc&limit=200').catch(() => []),
+          fetchAllRows('question_logs', 'order=created_at.desc', 1000, 10000),
+          fetchAllRows('revision_items', 'state=neq.withdrawn&order=due_date.asc', 1000, 3000),
+          fetchAllRows('revision_reviews', 'order=created_at.desc', 1000, 10000),
+          fetchAllRows('preparation_tasks', 'order=due_date.desc,created_at.desc', 1000, 3000),
+          fetchAllRows('current_affairs_items', 'order=published_date.desc,created_at.desc', 500, 2000),
+          fetchAllRows('practice_fingerprints', 'order=created_at.desc', 1000, 3000),
+          db.select('analytics_interventions', 'order=created_at.desc&limit=200').catch(() => []),
+          fetchAllRows('study_timer_sessions', 'order=started_at.desc', 1000, 3000)
         ]);
+        const datasetCoverage = {
+          truncated: Boolean(
+            dailyLogsRes.truncated || sessionsRes.truncated || mocksRes.truncated ||
+            mockResultsRes.truncated || errorLogsRes.truncated || questionLogsRes.truncated ||
+            revisionReviewsRes.truncated
+          ),
+          question_logs_truncated: Boolean(questionLogsRes.truncated),
+      daily_logs_loaded: dailyLogsRes.rows.length,
+      question_logs_loaded: questionLogsRes.rows.length,
+          mocks_loaded: mocksRes.rows.length,
+          error_logs_loaded: errorLogsRes.rows.length,
+          revision_reviews_loaded: revisionReviewsRes.rows.length,
+
+          sessions_loaded: sessionsRes.rows.length,
+
+          tables: {
+
+            daily_logs: { loaded: dailyLogsRes.rows.length, truncated: Boolean(dailyLogsRes.truncated) },
+
+            study_sessions: { loaded: sessionsRes.rows.length, truncated: Boolean(sessionsRes.truncated) },
+
+            mocks: { loaded: mocksRes.rows.length, truncated: Boolean(mocksRes.truncated) },
+
+            mock_results: { loaded: mockResultsRes.rows.length, truncated: Boolean(mockResultsRes.truncated) },
+
+            error_logs: { loaded: errorLogsRes.rows.length, truncated: Boolean(errorLogsRes.truncated) },
+
+            question_logs: { loaded: questionLogsRes.rows.length, truncated: Boolean(questionLogsRes.truncated) },
+
+            revision_items: { loaded: revisionItemsRes.rows.length, truncated: Boolean(revisionItemsRes.truncated) },
+
+            revision_reviews: { loaded: revisionReviewsRes.rows.length, truncated: Boolean(revisionReviewsRes.truncated) },
+
+            preparation_tasks: { loaded: preparationTasksRes.rows.length, truncated: Boolean(preparationTasksRes.truncated) },
+
+            error_occurrences: { loaded: errorOccurrencesRes.rows.length, truncated: Boolean(errorOccurrencesRes.truncated) },
+
+            study_timer_sessions: { loaded: studyTimerSessionsRes.rows.length, truncated: Boolean(studyTimerSessionsRes.truncated) }
+
+          }
+
+        };
+        const mockResultsByMock = new Map();
+        for (const r of mockResultsRes.rows) {
+          if (!mockResultsByMock.has(r.mock_id)) mockResultsByMock.set(r.mock_id, []);
+          mockResultsByMock.get(r.mock_id).push(r);
+        }
+        const mocksWithSections = mocksRes.rows.map((m) => ({
+          ...m,
+          sections: mockResultsByMock.get(m.id) || []
+        }));
         const tier1 = computeTier1Analytics({
-          profile: state.profile,
-          blueprint: state.blueprint,
-          dailyLogs: state.daily_logs,
-          sessions: state.sessions,
-          mocks: state.mocks,
-          mockResults,
-          errorLogs: state.error_logs,
-          questionLogs: state.question_logs,
-          revisionItems: state.revision_items,
-          revisionReviews,
-          preparationTasks,
-          currentAffairs: state.current_affairs,
-          practiceFingerprints,
-          timerSessions: studyTimerSessions,
+          profile,
+          blueprint,
+          dailyLogs: dailyLogsRes.rows,
+          sessions: sessionsRes.rows,
+          mocks: mocksWithSections,
+          mockResults: mockResultsRes.rows,
+          errorLogs: errorLogsRes.rows,
+          errorOccurrences: errorOccurrencesRes.rows,
+          unlockedRewards,
+          datasetCoverage,
+          questionLogs: questionLogsRes.rows,
+          revisionItems: revisionItemsRes.rows,
+          revisionReviews: revisionReviewsRes.rows,
+          preparationTasks: preparationTasksRes.rows,
+          currentAffairs: currentAffairsRes.rows,
+          practiceFingerprints: practiceFingerprintsRes.rows,
+          timerSessions: studyTimerSessionsRes.rows,
           interventions: analyticsInterventions,
-          baseDetectors: state.analytics.detectors,
-          twin: state.analytics.twin,
-          weeklyDiscovery: state.analytics.weekly_discovery,
-          personalRecords: state.analytics.personal_records,
-          journeyArchive: state.analytics.journey_archive,
-          consistency: state.analytics.consistency,
-          dimensions: state.analytics.dimensions,
-          confidence: state.analytics.confidence,
-          v9Analytics: state.analytics.v9,
-          todayIso: state.local_today,
+          todayIso: getLocalIsoDate(profile?.timezone || 'Asia/Kolkata'),
           filters: body?.filters || body || {}
         });
         return sendJson(res, 200, { tier1 });
@@ -3153,6 +3306,7 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
         logAudit,
         getActiveBlueprint,
         awardXpAndShards,
+        recomputeDailyLog,
         requestDeadlineMs
       });
       if (v9Handled !== null) return v9Handled;

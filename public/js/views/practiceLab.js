@@ -12,7 +12,10 @@ const SECTIONS = [
 
 export function renderPracticeLab(root, state, app) {
   let activeSet = null;
-  let answers = {}; // q_no -> { selected, confidence, marked, timeSec }
+  let answers = {}; // q_no -> { selected, confidence, marked, timeSec, response_order, first_selected_option }
+  let responseOrderCounter = 0;
+  let passageReadSeconds = null;
+  let lastInteractionSec = 0;
   let currentIdx = 0;
   let timerId = null;
   let elapsedSeconds = 0;
@@ -44,7 +47,7 @@ export function renderPracticeLab(root, state, app) {
     stopTimer();
     isGenerating = false;
     activeSet = setObj;
-    answers = {};
+    answers = {}; responseOrderCounter = 0; passageReadSeconds = null; lastInteractionSec = 0;
     currentIdx = 0;
     elapsedSeconds = 0;
     submittedReceipt = null;
@@ -95,7 +98,7 @@ export function renderPracticeLab(root, state, app) {
   };
 
   const renderQuestionCard = (q) => {
-    const a = answers[q.q_no] || { selected: '', confidence: 'medium', marked: false };
+    const a = answers[q.q_no] || { selected: '', confidence: null, marked: false };
     const isSubmitted = Boolean(submittedReceipt);
     const isCorrect = isSubmitted && a.selected && a.selected === q.correct_option;
     const isWrong = isSubmitted && a.selected && a.selected !== q.correct_option;
@@ -325,7 +328,13 @@ export function renderPracticeLab(root, state, app) {
       btn.addEventListener('click', () => {
         const qNo = Number(btn.dataset.q);
         const opt = btn.dataset.opt;
-        answers[qNo] = { ...(answers[qNo] || { confidence: 'medium', marked: false }), selected: opt };
+        if (passageReadSeconds === null && elapsedSeconds > 0) passageReadSeconds = elapsedSeconds;
+        const deltaSec = Math.max(1, elapsedSeconds - lastInteractionSec);
+        lastInteractionSec = elapsedSeconds;
+        const prevAns = answers[qNo] || { confidence: null, marked: false, timeSec: 0 };
+        const nextOrder = prevAns.response_order || (++responseOrderCounter);
+        const firstOpt = prevAns.first_selected_option || opt;
+        answers[qNo] = { ...prevAns, selected: opt, first_selected_option: firstOpt, response_order: nextOrder, timeSec: (prevAns.timeSec || 0) + deltaSec };
         renderActiveSession();
       });
     });
@@ -339,7 +348,7 @@ export function renderPracticeLab(root, state, app) {
     root.querySelectorAll('.pl-flag-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const qNo = Number(btn.dataset.q);
-        const prev = answers[qNo] || { selected: '', confidence: 'medium', marked: false };
+        const prev = answers[qNo] || { selected: '', confidence: null, marked: false };
         answers[qNo] = { ...prev, marked: !prev.marked };
         renderActiveSession();
       });
@@ -347,7 +356,7 @@ export function renderPracticeLab(root, state, app) {
     root.querySelectorAll('.pl-clear-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const qNo = Number(btn.dataset.q);
-        const prev = answers[qNo] || { confidence: 'medium', marked: false };
+        const prev = answers[qNo] || { confidence: null, marked: false };
         answers[qNo] = { ...prev, selected: '' };
         renderActiveSession();
       });
@@ -359,11 +368,20 @@ export function renderPracticeLab(root, state, app) {
       btn.textContent = 'Saving...';
       stopTimer();
       try {
+        const normDiff = (d) => {
+          const s = String(d || '').toLowerCase();
+          if (s === 'easy') return 'easy';
+          if (s === 'standard' || s === 'medium') return 'standard';
+          if (s === 'advanced' || s === 'hard') return 'advanced';
+          return null;
+        };
+        const passageWordCount = activeSet.passage ? String(activeSet.passage).trim().split(/\s+/).filter(Boolean).length : null;
+        const stablePassageRef = activeSet.id ? `passage:${activeSet.id}` : (activeSet.title ? `passage:${activeSet.title}` : null);
         const payload = {
           idempotency_key: activeIdemKey || `prac_${activeSet.id}_${Date.now()}`,
           set_title: activeSet.title,
           section: activeSet.section,
-          difficulty: activeSet.difficulty || 'hard',
+          difficulty: normDiff(activeSet.difficulty) || 'advanced',
           skill_key: qs[0]?.skill_key || null,
           total_time_seconds: Math.max(10, elapsedSeconds),
           answers: qs.map((q) => {
@@ -372,11 +390,18 @@ export function renderPracticeLab(root, state, app) {
               question_number: q.q_no,
               section: activeSet.section,
               skill_key: q.skill_key || null,
-              difficulty_level: q.difficulty || 'hard',
+              topic_key: activeSet.topic || activeSet.theme || null,
+              passage_ref: stablePassageRef,
+              passage_word_count: passageWordCount,
+              passage_read_seconds: passageReadSeconds,
+              response_order: a.response_order || null,
+              first_selected_option: a.first_selected_option || null,
+              difficulty_level: normDiff(q.difficulty || activeSet.difficulty),
               selected_option: a.selected || '',
               correct_option: q.correct_option,
-              answer_key_status: 'verified',
-              confidence_level: a.confidence || 'medium',
+              answer_key_status: 'ai_generated',
+              time_seconds: a.timeSec > 0 ? a.timeSec : null,
+              confidence_level: a.confidence || null,
               prompt: q.prompt || '',
               explanation: q.explanation || ''
             };

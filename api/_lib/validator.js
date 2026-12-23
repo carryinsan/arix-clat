@@ -585,7 +585,16 @@ export function validateQuestionItems(questions, tz = 'Asia/Kolkata', allowedSec
       root_cause: rootCause,
       skill_key: q.skill_key ? cleanText(q.skill_key, 60) : null,
       topic_key: q.topic_key ? cleanText(q.topic_key, 80) : null,
-      difficulty_level: ['easy', 'standard', 'advanced'].includes(String(q.difficulty_level || '').toLowerCase()) ? String(q.difficulty_level).toLowerCase() : null,
+      difficulty_level: (() => {
+        const d = String(q.difficulty_level || '').trim().toLowerCase();
+        if (d === 'hard') return 'advanced';
+        if (d === 'medium') return 'standard';
+        return ['easy', 'standard', 'advanced'].includes(d) ? d : null;
+      })(),
+      passage_word_count: q.passage_word_count !== undefined && q.passage_word_count !== null && q.passage_word_count !== '' ? clampInt(q.passage_word_count, 0, 10000) : null,
+      passage_read_seconds: q.passage_read_seconds !== undefined && q.passage_read_seconds !== null && q.passage_read_seconds !== '' ? clampInt(q.passage_read_seconds, 0, 7200) : null,
+      response_order: q.response_order !== undefined && q.response_order !== null && q.response_order !== '' ? clampInt(q.response_order, 1, 500) : null,
+      first_selected_option: q.first_selected_option ? cleanText(q.first_selected_option, 20) : null,
       confidence_level: ['high', 'medium', 'low'].includes(String(q.confidence_level || '').toLowerCase()) ? String(q.confidence_level).toLowerCase() : null,
       passage_ref: q.passage_ref ? cleanText(q.passage_ref, 80) : null,
       notes

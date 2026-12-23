@@ -220,6 +220,7 @@ export async function handleV9Routes({
   logAudit,
   getActiveBlueprint,
   awardXpAndShards,
+  recomputeDailyLog,
   requestDeadlineMs
 }) {
   const openRouterKeys = Array.isArray(auth.profile?.metadata?.openrouter_keys)
@@ -354,6 +355,12 @@ export async function handleV9Routes({
         passage_ref: r.passage_ref,
         topic_key: r.topic_key,
         skill_key: r.skill_key,
+        topic_key: r.topic_key,
+        passage_ref: r.passage_ref || null,
+        passage_word_count: r.passage_word_count,
+        passage_read_seconds: r.passage_read_seconds,
+        response_order: r.response_order,
+        first_selected_option: r.first_selected_option,
         difficulty_level: r.difficulty_level,
         confidence_level: r.confidence_level,
         time_seconds: r.time_seconds,
@@ -877,6 +884,12 @@ export async function handleV9Routes({
         correct_option: r.correct_option,
         answer_key_status: r.answer_key_status,
         skill_key: r.skill_key,
+        topic_key: r.topic_key || null,
+        passage_ref: r.passage_ref || null,
+        passage_word_count: r.passage_word_count ?? null,
+        passage_read_seconds: r.passage_read_seconds ?? null,
+        response_order: r.response_order ?? null,
+        first_selected_option: r.first_selected_option || null,
         difficulty_level: r.difficulty_level,
         confidence_level: r.confidence_level,
         time_seconds: r.time_seconds,
@@ -984,6 +997,9 @@ export async function handleV9Routes({
       payload: { receipt }
     }).catch(() => {});
 
+    if (typeof recomputeDailyLog === 'function') {
+      await recomputeDailyLog(todayIso).catch(() => {});
+    }
     await redis.invalidateAnalyticsCache();
     return sendJson(res, 201, { receipt, reward, plan });
   }

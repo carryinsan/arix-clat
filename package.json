@@ -9,6 +9,6 @@
   },
   "scripts": {
     "dev": "node scripts/dev-server.js",
-    "test": "node scripts/redteam-audit.js"
+    "test": "node scripts/redteam-audit.js && node scripts/redteam-audit-v9.js && node scripts/redteam-audit-hardening.js && node scripts/redteam-audit-v10-analytics.js"
   }
 }

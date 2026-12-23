@@ -50,7 +50,7 @@ export function renderDailyPulse(root, state, app) {
     passage_ref: '',
     primary_error_code: 'NOT_SURE',
     secondary_error_code: '',
-    root_cause: rootCauses[0] || 'Rushed reading',
+    root_cause: 'Not sure',
     notes: ''
   });
   let questions = Array.from({ length: 5 }, (_, i) => makeBlankQ(i + 1));
@@ -252,7 +252,7 @@ export function renderDailyPulse(root, state, app) {
                           <div>
                             <label>Why did it happen? (Root Cause)</label>
                             <select class="q-root-select" data-q-idx="${idx}">
-                              ${rootCauses.map((rc) => `<option value="${esc(rc)}" ${q.root_cause === rc ? 'selected' : ''}>${esc(rc)}</option>`).join('')}
+                              ${['Not sure', ...rootCauses.filter((x) => x !== 'Not sure')].map((rc) => `<option value="${esc(rc)}" ${(q.root_cause || 'Not sure') === rc ? 'selected' : ''}>${esc(rc === 'Not sure' ? 'Not sure / Unclassified (Default)' : rc)}</option>`).join('')}
                             </select>
                           </div>
                           <div>
