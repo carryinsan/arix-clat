@@ -1,18 +1,16 @@
-// Smart 7-Key Rotating OpenRouter Client with Automatic Fast Free-Tier Model Cascade & Response Validation Failover
-// Cascade:
-//   1. nvidia/nemotron-3.5-lightning:free  (ultra-fast 30B-A3B MoE, 1M ctx, native system role)
-//   2. nvidia/nemotron-3.5-super-vl:free   (#1 free capacity 120B-A12B MoE, 1M ctx, native system role)
-//   3. google/gemma-4-31b-it:free          (31B high rigor — auto-merges system->user to avoid Gemma HTTP 400)
-//   4. google/gemma-4-26b-a4b-it:free      (26B-A4B fast MoE — auto-merges system->user to avoid Gemma HTTP 400)
-//   5. openrouter/free                     (OpenRouter official Free Models Router fallback)
+// Smart 7-Key Rotating OpenRouter Client with:
+//   1. Armed AbortController across BOTH headers AND body download (fixes Node fetch OpenRouter 504 hang!)
+//   2. Staggered Hedged Parallel Racing (launches backup fast free model if primary stalls >7s; first valid reply wins & aborts rest!)
+//   3. Automatic Gemma role:"system"->user merge + HTTP 400 self-healing retry
+//   4. Response Validation Failover (never returns unparseable or empty output)
 // STRICT SEPARATION: Never uses user's Groq key (Groq is strictly reserved for AI Analyst).
 
 export const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
 export const OPENROUTER_MODEL = 'nvidia/nemotron-3.5-lightning:free';
 export const OPENROUTER_FALLBACK_MODELS = [
   'nvidia/nemotron-3.5-lightning:free',
-  'nvidia/nemotron-3.5-super-vl:free',
   'google/gemma-4-31b-it:free',
+  'nvidia/nemotron-3.5-super-vl:free',
   'google/gemma-4-26b-a4b-it:free',
   'openrouter/free'
 ];
@@ -137,6 +135,19 @@ function extractMessageText(field) {
   return '';
 }
 
+async function safeReadJson(res) {
+  if (typeof res.text === 'function') {
+    const raw = await res.text();
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return {};
+    return JSON.parse(trimmed);
+  }
+  if (typeof res.json === 'function') {
+    return await res.json();
+  }
+  return {};
+}
+
 // Smart least-used + health-aware + cooldown-respecting key ordering
 export async function rankOpenRouterKeys(keys = [], redis = null) {
   const clean = sanitizeOpenRouterKeys(keys);
@@ -168,10 +179,11 @@ export async function callOpenRouterSmart({
   redis = null,
   temperature = 0.35,
   maxTokens = 1600,
-  timeoutMs = 46000,
+  timeoutMs = 75000,
   deadlineMs = Date.now() + timeoutMs,
   models = OPENROUTER_FALLBACK_MODELS,
   validateResponse = null,
+  hedgeDelayMs = 7000,
   fetchImpl = globalThis.fetch
 }) {
   const ranked = await rankOpenRouterKeys(keys, redis);
@@ -180,16 +192,10 @@ export async function callOpenRouterSmart({
   }
 
   const modelChain = Array.isArray(models) && models.length ? models : OPENROUTER_FALLBACK_MODELS;
-  let lastError = 'Study AI unavailable';
-  let lastStatus = 0;
-  const attemptedSlots = [];
-  const attemptsLog = [];
-
   const healthyKeys = ranked.filter((r) => !r.inCooldown);
   const activeKeys = healthyKeys.length ? healthyKeys : ranked;
 
-  // Smart interleaved attempt plan:
-  // Try primary fast model on healthiest key, then if rate-limited try next key, else cascade quickly across fast free models.
+  // Build ordered attempt plan: primary model across active keys, then diverse fast free fallback models
   const attempts = [];
   for (let mIdx = 0; mIdx < modelChain.length; mIdx++) {
     const model = modelChain[mIdx];
@@ -203,13 +209,16 @@ export async function callOpenRouterSmart({
     }
   }
 
-  for (let aIdx = 0; aIdx < attempts.length; aIdx++) {
-    const { candidate, model } = attempts[aIdx];
-    const now = Date.now();
-    const remaining = deadlineMs - now;
-    if (remaining < 2500) {
-      lastError = 'Execution budget reached';
-      break;
+  const attemptedSlots = [];
+  const attemptsLog = [];
+  let lastError = 'Study AI unavailable';
+  let lastStatus = 0;
+
+  // Single-attempt runner with AbortController armed through BOTH headers AND full body read
+  const runSingleAttempt = async ({ candidate, model }, externalSignal = null) => {
+    const remaining = deadlineMs - Date.now();
+    if (remaining < 2000) {
+      return { ok: false, status: 0, error: 'Execution budget reached', fatalAuth: false };
     }
 
     if (!attemptedSlots.includes(candidate.index + 1)) {
@@ -217,9 +226,16 @@ export async function callOpenRouterSmart({
     }
 
     const controller = new AbortController();
-    // Allow up to 28s per model so full 450-word passages + 5 tough questions finish cleanly without premature abort
-    const perTryMs = Math.max(8000, Math.min(28000, remaining - 500));
+    const perTryMs = Math.max(8000, Math.min(35000, remaining - 500));
     const timeout = setTimeout(() => controller.abort(), perTryMs);
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        clearTimeout(timeout);
+        return { ok: false, status: 0, error: 'Cancelled (faster model won)', fatalAuth: false };
+      }
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
 
     try {
       const reqHeaders = {
@@ -228,7 +244,6 @@ export async function callOpenRouterSmart({
         'HTTP-Referer': 'https://arixclat.vercel.app',
         'X-Title': 'ArixCLAT V9 Adaptive Preparation System'
       };
-      // Google Gemma endpoints reject role:"system" with HTTP 400 "Developer instruction is not enabled"
       const needsSystemMerge = /gemma/i.test(model);
       const preparedMessages = needsSystemMerge ? mergeSystemIntoUserMessages(messages) : messages;
 
@@ -238,7 +253,6 @@ export async function callOpenRouterSmart({
         temperature,
         max_tokens: maxTokens
       };
-      // For NVIDIA Nemotron reasoning models, suppress hidden reasoning burn so tokens go directly into the answer
       if (/nemotron/i.test(model)) {
         reqBody.reasoning = { effort: 'low', exclude: true };
       }
@@ -250,7 +264,7 @@ export async function callOpenRouterSmart({
         signal: controller.signal
       });
 
-      // Self-heal ANY HTTP 400 (unsupported reasoning field OR unsupported system role) by retrying cleanly
+      // Self-heal ANY HTTP 400 (unsupported reasoning field OR unsupported system role)
       if (res.status === 400) {
         const retryBody = {
           model,
@@ -265,13 +279,11 @@ export async function callOpenRouterSmart({
           signal: controller.signal
         });
       }
-      clearTimeout(timeout);
 
       if (!res.ok) {
-        lastStatus = res.status;
         let errMsg = `HTTP ${res.status}`;
         try {
-          const ej = await res.json();
+          const ej = await safeReadJson(res);
           if (ej?.error?.message) errMsg = `HTTP ${res.status}: ${String(ej.error.message).slice(0, 160)}`;
         } catch {}
 
@@ -294,16 +306,17 @@ export async function callOpenRouterSmart({
             last_error: errMsg
           });
         }
-        lastError = errMsg;
         attemptsLog.push(`${model}@slot${candidate.index + 1}:${errMsg}`);
-        // If 401/403 (bad key) and we have no other keys, no point trying more models on the exact same dead key
-        if ((res.status === 401 || res.status === 403) && activeKeys.length === 1) {
-          break;
-        }
-        continue;
+        return {
+          ok: false,
+          status: res.status,
+          error: errMsg,
+          fatalAuth: (res.status === 401 || res.status === 403) && activeKeys.length === 1
+        };
       }
 
-      const json = await res.json();
+      // CRITICAL: Read body WHILE AbortController timeout is STILL ARMED!
+      const json = await safeReadJson(res);
       const msgObj = json?.choices?.[0]?.message || {};
       const primaryContent = extractMessageText(msgObj.content);
       const reasoningContent = extractMessageText(msgObj.reasoning || msgObj.reasoning_content);
@@ -311,22 +324,21 @@ export async function callOpenRouterSmart({
       let chosenContent = primaryContent;
       if (typeof validateResponse === 'function') {
         if (chosenContent && validateResponse(chosenContent)) {
-          // primary content is valid
+          // valid
         } else if (reasoningContent && validateResponse(reasoningContent)) {
           chosenContent = reasoningContent;
         } else {
           const reason = chosenContent ? `Unparseable output from ${model}` : `Empty content from ${model}`;
-          lastError = reason;
           attemptsLog.push(`${model}@slot${candidate.index + 1}:${reason}`);
-          continue;
+          return { ok: false, status: 200, error: reason, fatalAuth: false };
         }
       } else if (!chosenContent) {
         if (reasoningContent) {
           chosenContent = reasoningContent;
         } else {
-          lastError = `Empty content from ${model}`;
+          const reason = `Empty content from ${model}`;
           attemptsLog.push(`${model}@slot${candidate.index + 1}:empty`);
-          continue;
+          return { ok: false, status: 200, error: reason, fatalAuth: false };
         }
       }
 
@@ -349,9 +361,8 @@ export async function callOpenRouterSmart({
         usage: json?.usage || null
       };
     } catch (err) {
-      clearTimeout(timeout);
-      lastError = err?.name === 'AbortError' ? `Timeout on ${model}` : err?.message || 'Request failed';
-      attemptsLog.push(`${model}@slot${candidate.index + 1}:${lastError}`);
+      const msg = err?.name === 'AbortError' ? `Timeout on ${model}` : err?.message || 'Request failed';
+      attemptsLog.push(`${model}@slot${candidate.index + 1}:${msg}`);
       if (err?.name !== 'AbortError') {
         await writeKeyHealth(redis, candidate.fp, {
           ...candidate.health,
@@ -359,12 +370,86 @@ export async function callOpenRouterSmart({
           cooldown_until: Date.now() + 15 * 1000,
           last_used_at: Date.now(),
           last_status: 0,
-          last_error: lastError
+          last_error: msg
         });
       }
+      return { ok: false, status: 0, error: msg, fatalAuth: false };
+    } finally {
+      clearTimeout(timeout);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    }
+  };
+
+  // Staggered Hedged Execution:
+  // Starts Attempt #1 immediately. If it completes fast (or fails fast), zero wasted parallel calls!
+  // If an in-flight model stalls > hedgeDelayMs (7s), automatically launches the next model in parallel (up to 3 concurrent)
+  // so the fastest healthy free provider wins immediately and aborts all slower requests!
+  const winnerController = new AbortController();
+  const maxConcurrent = Math.min(3, attempts.length);
+  let nextIdx = 0;
+  let winner = null;
+  const inFlight = new Set();
+
+  const launchNext = () => {
+    if (winner || nextIdx >= attempts.length) return null;
+    if (deadlineMs - Date.now() < 2000) return null;
+    const item = attempts[nextIdx++];
+    const p = runSingleAttempt(item, winnerController.signal).then((r) => {
+      inFlight.delete(p);
+      if (r.ok && !winner) {
+        winner = r;
+        winnerController.abort();
+      } else if (!r.ok) {
+        lastError = r.error || lastError;
+        if (r.status) lastStatus = r.status;
+        if (r.fatalAuth) {
+          nextIdx = attempts.length;
+        }
+      }
+      return r;
+    });
+    inFlight.add(p);
+    return p;
+  };
+
+  // Launch first attempt immediately
+  launchNext();
+
+  while (!winner && (inFlight.size > 0 || nextIdx < attempts.length)) {
+    if (deadlineMs - Date.now() < 2000) {
+      lastError = 'Execution budget reached';
+      winnerController.abort();
+      break;
+    }
+
+    if (inFlight.size === 0 && nextIdx < attempts.length) {
+      launchNext();
+      continue;
+    }
+
+    // Wait for EITHER any in-flight attempt to settle OR hedgeDelayMs to elapse (to launch a parallel backup model)
+    const canHedge = hedgeDelayMs > 0 && nextIdx < attempts.length && inFlight.size < maxConcurrent;
+    if (canHedge) {
+      let timerId = null;
+      const timerPromise = new Promise((resolve) => {
+        timerId = setTimeout(() => resolve('HEDGE_TICK'), hedgeDelayMs);
+      });
+      const raceRes = await Promise.race([...inFlight, timerPromise]);
+      clearTimeout(timerId);
+      if (winner) break;
+      if (raceRes === 'HEDGE_TICK') {
+        launchNext();
+      } else if (inFlight.size === 0 && nextIdx < attempts.length) {
+        launchNext();
+      }
+    } else {
+      await Promise.race([...inFlight]);
     }
   }
 
+  if (winner) return winner;
   return { ok: false, error: lastError, status: lastStatus, model: OPENROUTER_MODEL, attemptedSlots, attemptsLog };
 }
 
