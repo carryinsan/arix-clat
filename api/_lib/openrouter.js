@@ -1,9 +1,17 @@
-// Smart 7-Key Rotating OpenRouter Client — Model: nvidia/nemotron-3-ultra-550b-a55b:free
-// Used for: AI Tutor, Practice Lab Generation, Study Library Q&A, Current Affairs, Question Diagnosis
+// Smart 7-Key Rotating OpenRouter Client with Automatic Fast Free-Tier Model Cascade
+// Primary: nvidia/nemotron-3.5-lightning:free (30B-A3B MoE, ultra-fast, 1M context)
+// Fallbacks: google/gemma-4-31b-it:free -> google/gemma-4-26b-a4b-it:free -> nvidia/nemotron-3.5-super-vl:free -> openrouter/free
 // STRICT SEPARATION: Never uses user's Groq key (Groq is strictly reserved for AI Analyst).
 
 export const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
-export const OPENROUTER_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+export const OPENROUTER_MODEL = 'nvidia/nemotron-3.5-lightning:free';
+export const OPENROUTER_FALLBACK_MODELS = [
+  'nvidia/nemotron-3.5-lightning:free',
+  'google/gemma-4-31b-it:free',
+  'google/gemma-4-26b-a4b-it:free',
+  'nvidia/nemotron-3.5-super-vl:free',
+  'openrouter/free'
+];
 export const MAX_OPENROUTER_KEYS = 7;
 
 // In-memory per-process health tracker (complemented by Redis when available)
@@ -19,13 +27,17 @@ export function sanitizeOpenRouterKeys(rawKeys) {
   if (!Array.isArray(rawKeys)) return [];
   const seen = new Set();
   const clean = [];
-  for (const k of rawKeys) {
-    const trimmed = String(k || '').trim();
-    if (!trimmed || trimmed.length < 12) continue;
-    if (seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    clean.push(trimmed);
-    if (clean.length >= MAX_OPENROUTER_KEYS) break;
+  for (const item of rawKeys) {
+    // Also split in case multiple keys were pasted together with newlines, commas, spaces, or semicolons
+    const parts = String(item || '').split(/[\s,;]+/);
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (!trimmed || trimmed.length < 12) continue;
+      if (seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      clean.push(trimmed);
+      if (clean.length >= MAX_OPENROUTER_KEYS) return clean;
+    }
   }
   return clean;
 }
@@ -110,33 +122,56 @@ export async function callOpenRouterSmart({
   messages = [],
   redis = null,
   temperature = 0.35,
-  maxTokens = 1400,
-  timeoutMs = 24000,
+  maxTokens = 1600,
+  timeoutMs = 26000,
   deadlineMs = Date.now() + timeoutMs,
+  models = OPENROUTER_FALLBACK_MODELS,
   fetchImpl = globalThis.fetch
 }) {
   const ranked = await rankOpenRouterKeys(keys, redis);
   if (!ranked.length) {
-    return { ok: false, error: 'No OpenRouter API keys configured. Add up to 7 free OpenRouter keys in Settings.', model: OPENROUTER_MODEL };
+    return { ok: false, error: 'No OpenRouter API keys configured. Add up to 7 free keys in Settings.', model: OPENROUTER_MODEL };
   }
 
-  let lastError = 'OpenRouter unavailable';
+  const modelChain = Array.isArray(models) && models.length ? models : OPENROUTER_FALLBACK_MODELS;
+  let lastError = 'Study AI unavailable';
   const attemptedSlots = [];
 
-  for (const candidate of ranked) {
-    const now = Date.now();
-    // Skip keys that are strictly in cooldown if we still have time or other keys
-    if (candidate.inCooldown && ranked.some((r) => !r.inCooldown)) continue;
+  // Build smart (key, model) attempt plan:
+  // First pass rotates across healthy keys on primary fast model; if all fail or time out, cascades across fast fallback free models!
+  const healthyKeys = ranked.filter((r) => !r.inCooldown);
+  const activeKeys = healthyKeys.length ? healthyKeys : ranked;
 
+  const attempts = [];
+  // Try primary model across up to 2 healthiest keys, then cascade across fallback models rotating keys evenly
+  for (let mIdx = 0; mIdx < modelChain.length; mIdx++) {
+    const model = modelChain[mIdx];
+    if (mIdx === 0) {
+      for (const candidate of activeKeys) {
+        attempts.push({ candidate, model });
+      }
+    } else {
+      const candidate = activeKeys[mIdx % activeKeys.length];
+      attempts.push({ candidate, model });
+    }
+  }
+
+  for (let aIdx = 0; aIdx < attempts.length; aIdx++) {
+    const { candidate, model } = attempts[aIdx];
+    const now = Date.now();
     const remaining = deadlineMs - now;
-    if (remaining < 1300) {
+    if (remaining < 1800) {
       lastError = 'Execution budget reached';
       break;
     }
 
-    attemptedSlots.push(candidate.index + 1);
+    if (!attemptedSlots.includes(candidate.index + 1)) {
+      attemptedSlots.push(candidate.index + 1);
+    }
+
     const controller = new AbortController();
-    const perTryMs = Math.max(6000, Math.min(44000, remaining - 500));
+    // Tight per-attempt timeout (max 14s) so a slow upstream model fails over immediately instead of triggering Vercel 504!
+    const perTryMs = Math.max(4500, Math.min(14000, remaining - 400));
     const timeout = setTimeout(() => controller.abort(), perTryMs);
 
     try {
@@ -146,60 +181,48 @@ export async function callOpenRouterSmart({
         'HTTP-Referer': 'https://arixclat.vercel.app',
         'X-Title': 'ArixCLAT V9 Adaptive Preparation System'
       };
-      let res = await fetchImpl(OPENROUTER_API_URL, {
+      const reqBody = {
+        model,
+        messages,
+        temperature,
+        max_tokens: maxTokens
+      };
+
+      const res = await fetchImpl(OPENROUTER_API_URL, {
         method: 'POST',
         headers: reqHeaders,
-        body: JSON.stringify({
-          model: OPENROUTER_MODEL,
-          messages,
-          temperature,
-          max_tokens: maxTokens,
-          include_reasoning: false,
-          reasoning: { effort: 'low', exclude: true }
-        }),
+        body: JSON.stringify(reqBody),
         signal: controller.signal
       });
-      // If upstream rejects optional reasoning fields with HTTP 400, retry cleanly with standard body
-      if (res.status === 400) {
-        res = await fetchImpl(OPENROUTER_API_URL, {
-          method: 'POST',
-          headers: reqHeaders,
-          body: JSON.stringify({
-            model: OPENROUTER_MODEL,
-            messages,
-            temperature,
-            max_tokens: maxTokens
-          }),
-          signal: controller.signal
-        });
-      }
       clearTimeout(timeout);
 
       if (!res.ok) {
-        let errMsg = `OpenRouter HTTP ${res.status}`;
+        let errMsg = `HTTP ${res.status}`;
         try {
           const ej = await res.json();
           if (ej?.error?.message) errMsg = `HTTP ${res.status}: ${String(ej.error.message).slice(0, 140)}`;
         } catch {}
 
-        const retryAfterSec = Number(res.headers?.get?.('retry-after') || 0);
-        let cooldownMs = 30 * 1000;
-        if (res.status === 429) {
-          cooldownMs = retryAfterSec > 0 ? retryAfterSec * 1000 : 90 * 1000; // Smart 90s rate-limit cooldown
-        } else if (res.status === 402) {
-          cooldownMs = 15 * 60 * 1000; // Quota/credit exhausted -> 15 min cooldown
-        } else if (res.status === 401 || res.status === 403) {
-          cooldownMs = 30 * 60 * 1000; // Invalid key -> 30 min cooldown
+        // Only penalize the API key itself on auth/rate-limit/quota errors (401/402/403/429), NOT on model-specific 404/502/503!
+        if ([401, 402, 403, 429].includes(res.status)) {
+          const retryAfterSec = Number(res.headers?.get?.('retry-after') || 0);
+          let cooldownMs = 30 * 1000;
+          if (res.status === 429) {
+            cooldownMs = retryAfterSec > 0 ? retryAfterSec * 1000 : 90 * 1000;
+          } else if (res.status === 402) {
+            cooldownMs = 15 * 60 * 1000;
+          } else if (res.status === 401 || res.status === 403) {
+            cooldownMs = 30 * 60 * 1000;
+          }
+          await writeKeyHealth(redis, candidate.fp, {
+            ...candidate.health,
+            consecutive_errors: Number(candidate.health.consecutive_errors || 0) + 1,
+            cooldown_until: Date.now() + cooldownMs,
+            last_used_at: Date.now(),
+            last_status: res.status,
+            last_error: errMsg
+          });
         }
-
-        await writeKeyHealth(redis, candidate.fp, {
-          ...candidate.health,
-          consecutive_errors: Number(candidate.health.consecutive_errors || 0) + 1,
-          cooldown_until: Date.now() + cooldownMs,
-          last_used_at: Date.now(),
-          last_status: res.status,
-          last_error: errMsg
-        });
         lastError = errMsg;
         continue;
       }
@@ -212,7 +235,7 @@ export async function callOpenRouterSmart({
         if (alt) content = alt;
       }
       if (!content) {
-        lastError = 'Empty OpenRouter completion';
+        lastError = 'Empty completion';
         continue;
       }
 
@@ -229,22 +252,25 @@ export async function callOpenRouterSmart({
       return {
         ok: true,
         content,
-        model: OPENROUTER_MODEL,
+        model: json?.model || model,
         keySlot: candidate.index + 1,
         attemptedSlots,
         usage: json?.usage || null
       };
     } catch (err) {
       clearTimeout(timeout);
-      lastError = err?.name === 'AbortError' ? 'OpenRouter timeout' : err?.message || 'OpenRouter request failed';
-      await writeKeyHealth(redis, candidate.fp, {
-        ...candidate.health,
-        consecutive_errors: Number(candidate.health.consecutive_errors || 0) + 1,
-        cooldown_until: Date.now() + 25 * 1000,
-        last_used_at: Date.now(),
-        last_status: 0,
-        last_error: lastError
-      });
+      lastError = err?.name === 'AbortError' ? 'Upstream timeout — switching to faster free model' : err?.message || 'Request failed';
+      // Short 15s cooldown only on non-abort network errors
+      if (err?.name !== 'AbortError') {
+        await writeKeyHealth(redis, candidate.fp, {
+          ...candidate.health,
+          consecutive_errors: Number(candidate.health.consecutive_errors || 0) + 1,
+          cooldown_until: Date.now() + 15 * 1000,
+          last_used_at: Date.now(),
+          last_status: 0,
+          last_error: lastError
+        });
+      }
     }
   }
 

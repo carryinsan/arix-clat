@@ -306,9 +306,9 @@ globalThis.fetch = env.mockFetch;
 
 try {
   // 1. OpenRouter Smart 7-Key Rotation, Cooldown & Failover
-  await test('OpenRouter sanitizes & caps keys at MAX 7, masks safely, and uses exact model nvidia/nemotron-3-ultra-550b-a55b:free', async () => {
+  await test('OpenRouter sanitizes & caps keys at MAX 7, merges pasted keys, masks safely, and uses fast free-tier cascade', async () => {
     assert.strictEqual(MAX_OPENROUTER_KEYS, 7);
-    assert.strictEqual(OPENROUTER_MODEL, 'nvidia/nemotron-3-ultra-550b-a55b:free');
+    assert.strictEqual(OPENROUTER_MODEL, 'nvidia/nemotron-3.5-lightning:free');
 
     const tenKeys = Array.from({ length: 10 }, (_, i) => `sk-or-v1-testkey000000000000${i}`);
     const sanitized = sanitizeOpenRouterKeys(tenKeys);
@@ -626,7 +626,7 @@ try {
     });
     assert.strictEqual(tLock.status, 200, JSON.stringify(tLock.body));
     assert.strictEqual(tLock.body.entry?.model, 'Live Study AI', `Model name must not leak to UI: ${JSON.stringify(tLock.body)}`);
-    assert.strictEqual(env.openRouterCalls[env.openRouterCalls.length - 1].body.model, 'nvidia/nemotron-3-ultra-550b-a55b:free');
+    assert.strictEqual(env.openRouterCalls[env.openRouterCalls.length - 1].body.model, 'nvidia/nemotron-3.5-lightning:free');
     const lastSys = env.openRouterCalls[env.openRouterCalls.length - 1].body.messages[0].content;
     assert.ok(lastSys.toUpperCase().includes('LOCKED'), 'System prompt must enforce LOCKED TEST MODE');
 

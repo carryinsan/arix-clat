@@ -55,14 +55,14 @@ export function renderSettings(root, state, app) {
           <!-- Up to 7 Free OpenRouter Keys -->
           <div class="stepper-card">
             <h4 style="margin-bottom:4px;">2. OpenRouter Free Keys (Max 7 · Smart Rotation)</h4>
-            <p class="tiny muted" style="margin-bottom:10px;">Model: <code>nvidia/nemotron-3-ultra-550b-a55b:free</code>. Add 1 to 7 free keys from openrouter.ai — keys share load evenly and auto-cooldown on rate limits so they don't run out.</p>
+            <p class="tiny muted" style="margin-bottom:10px;">Auto-rotates across fast free OpenRouter models (<code>nvidia/nemotron-3.5-lightning:free</code> with instant failover to Gemma 4 &amp; Free Router). Paste 1–7 keys below — new keys are added alongside your saved keys without erasing existing ones.</p>
             ${
               (p.openrouter_keys_status || []).length
                 ? `<div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:10px;">
                     ${p.openrouter_keys_status
                       .map(
                         (k) =>
-                          `<span class="badge ${k.status === 'ready' ? 'badge-green' : k.status === 'cooldown' ? 'badge-gold' : 'badge-red'} tiny mono">Slot #${k.slot}: ${esc(k.masked)} · ${k.used_today} req${k.cooldown_seconds_left ? ` (CD ${k.cooldown_seconds_left}s)` : ''}</span>`
+                          `<span class="badge ${k.status === 'ready' ? 'badge-green' : k.status === 'cooldown' ? 'badge-gold' : 'badge-red'} tiny mono" style="display:inline-flex;align-items:center;gap:6px;">Slot #${k.slot}: ${esc(k.masked)} · ${k.used_today} req${k.cooldown_seconds_left ? ` (CD ${k.cooldown_seconds_left}s)` : ''} <button type="button" class="or-remove-slot" data-remove-slot="${k.slot}" title="Remove Slot #${k.slot}" style="background:none;border:none;color:inherit;cursor:pointer;font-weight:800;padding:0 2px;line-height:1;">&times;</button></span>`
                       )
                       .join('')}
                   </div>`
@@ -426,23 +426,48 @@ export function renderSettings(root, state, app) {
     }
   });
 
+  root.querySelectorAll('.or-remove-slot').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const slot = Number(btn.dataset.removeSlot);
+      try {
+        const res = await apiFetch('/api/profile', { method: 'PATCH', body: { remove_openrouter_slot: slot } });
+        const count = res?.profile?.openrouter_key_count ?? 0;
+        app.toast(`Removed key #${slot}. Active keys: ${count}/7.`, 'info');
+        await app.refreshState(true, { fresh: true });
+      } catch (err) {
+        app.toast(err.message, 'error');
+      }
+    });
+  });
+
   document.getElementById('settings-or-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const keys = Array.from(root.querySelectorAll('.or-key-slot'))
-      .map((el) => el.value.trim())
-      .filter(Boolean);
-    if (!keys.length) {
-      app.toast('Paste at least 1 OpenRouter API key (up to 7).', 'error');
+    const rawKeys = [];
+    root.querySelectorAll('.or-key-slot').forEach((el) => {
+      String(el.value || '')
+        .split(/[\s,;]+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 12)
+        .forEach((k) => {
+          if (!rawKeys.includes(k)) rawKeys.push(k);
+        });
+    });
+    if (!rawKeys.length) {
+      app.toast('Paste at least 1 valid OpenRouter API key (starts with sk-or-v1-...).', 'error');
       return;
     }
-    if (keys.length > 7) {
+    if (rawKeys.length > 7) {
       app.toast('Maximum 7 OpenRouter API keys allowed.', 'error');
       return;
     }
     try {
-      await apiFetch('/api/profile', { method: 'PATCH', body: { openrouter_keys: keys } });
-      app.toast(`Saved ${keys.length} OpenRouter key(s) with smart rotation enabled!`, 'gold');
-      await app.refreshState(true);
+      const res = await apiFetch('/api/profile', {
+        method: 'PATCH',
+        body: { openrouter_keys: rawKeys, openrouter_keys_mode: 'merge' }
+      });
+      const totalSaved = res?.profile?.openrouter_key_count ?? rawKeys.length;
+      app.toast(`Saved! Now rotating ${totalSaved}/7 OpenRouter key(s).`, 'gold');
+      await app.refreshState(true, { fresh: true });
     } catch (err) {
       app.toast(err.message, 'error');
     }

@@ -1862,16 +1862,38 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           nextMeta.custom_groq_key = cleanKey || null;
           metaChanged = true;
         }
-        // OpenRouter API keys — up to MAX 7 free keys for nvidia/nemotron-3-ultra-550b-a55b:free
+        // OpenRouter API keys — up to MAX 7 free keys with smart rotation + merge/remove support
+        if (body.remove_openrouter_slot !== undefined) {
+          const slotIdx = Number(body.remove_openrouter_slot) - 1;
+          const existingKeys = sanitizeOpenRouterKeys(nextMeta.openrouter_keys || []);
+          if (Number.isInteger(slotIdx) && slotIdx >= 0 && slotIdx < existingKeys.length) {
+            existingKeys.splice(slotIdx, 1);
+            nextMeta.openrouter_keys = existingKeys;
+            metaChanged = true;
+          }
+        }
         if (body.openrouter_keys !== undefined) {
           if (!Array.isArray(body.openrouter_keys)) {
             return sendJson(res, 400, { error: 'openrouter_keys must be an array of API key strings.' });
           }
-          const nonEmpty = body.openrouter_keys.map((k) => String(k || '').trim()).filter(Boolean);
-          if (nonEmpty.length > MAX_OPENROUTER_KEYS) {
+          const splitIncoming = [];
+          for (const rawItem of body.openrouter_keys) {
+            for (const part of String(rawItem || '').split(/[\s,;]+/)) {
+              const t = part.trim();
+              if (t) splitIncoming.push(t);
+            }
+          }
+          if (splitIncoming.length > MAX_OPENROUTER_KEYS) {
             return sendJson(res, 400, { error: `Maximum ${MAX_OPENROUTER_KEYS} OpenRouter API keys allowed.` });
           }
-          nextMeta.openrouter_keys = sanitizeOpenRouterKeys(nonEmpty);
+          if (body.openrouter_keys_mode === 'merge' && splitIncoming.length > 0) {
+            const existingKeys = sanitizeOpenRouterKeys(nextMeta.openrouter_keys || []);
+            const combined = [...existingKeys, ...splitIncoming];
+            const merged = sanitizeOpenRouterKeys(combined);
+            nextMeta.openrouter_keys = merged;
+          } else {
+            nextMeta.openrouter_keys = sanitizeOpenRouterKeys(splitIncoming);
+          }
           metaChanged = true;
         }
         if (body.daily_study_minutes !== undefined) {
