@@ -25,7 +25,7 @@ async function runTest(name, fn) {
   }
 }
 
-console.log('\n=== ArixCLAT V10.2 Evidence Integrity & Runtime Verification Audit (16 Tests) ===');
+console.log('\n=== ArixCLAT V10.2.1 Evidence Integrity & Runtime Verification Audit (17 Tests) ===');
 
 // TEST 1: Default Root Cause & Cross-Section Discovery Guard (P0-A)
 await runTest('1. Default root_cause is "Not sure" & never fabricates cross-section discoveries', () => {
@@ -396,5 +396,65 @@ await runTest('16. Chronological delayed transfer excludes pre-practice mocks & 
   assert.ok(out.methodology_notes && out.methodology_notes.bayesian_mastery, 'methodology_notes must disclose heuristic assumptions');
 });
 
-console.log(`\nResult: ${passed}/${passed + failed} V10.2 evidence-integrity & runtime tests passed.\n`);
+
+// TEST 17: V10.2.1 Mistake Tracker Edit Button, Notes Display, Under Investigation Lifecycle & Bootstrap Cache Invalidation
+await runTest('17. Mistake Tracker Edit modal, inline notes, Under Investigation lifecycle & bootstrap cache invalidation', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const { renderErrors } = await import(pathToFileURL(path.join(ROOT, 'public/js/views/errors.js')).href);
+  let capturedHtml = '';
+  const fakeEl = {
+    set innerHTML(v) { capturedHtml = String(v); },
+    get innerHTML() { return capturedHtml; },
+    querySelector: () => null,
+    querySelectorAll: () => []
+  };
+  const fakeState = {
+    error_logs: [
+      {
+        id: 'err-1',
+        error_date: '2026-04-12',
+        section: 'legal',
+        primary_error_code: 'LG_PRINCIPLE_MISREAD',
+        secondary_error_code: null,
+        root_cause: 'Not sure',
+        status: 'Open',
+        source_name: 'Mock 4',
+        question_ref: 'Q14',
+        notes: 'Re-read exception clause before eliminating options.'
+      }
+    ],
+    mocks: [],
+    taxonomy: {
+      codes: [
+        { code: 'LG_PRINCIPLE_MISREAD', label: 'Misread legal principle', section: 'legal' }
+      ],
+      root_causes: ['Not sure', 'Rushed reading', 'Overthinking'],
+      status_flow: ['Open', 'Under Investigation', 'Action Taken', 'Resolved']
+    }
+  };
+  renderErrors(fakeEl, fakeState, {
+    openModal: () => {},
+    closeModal: () => {},
+    refreshState: async () => {},
+    toast: () => {}
+  });
+  assert.ok(capturedHtml.includes('data-edit-err="err-1"'), 'Mistake row must render Edit button with data-edit-err');
+  assert.ok(capturedHtml.includes('Re-read exception clause before eliminating options.'), 'Saved corrective note must be displayed inline');
+
+  const idxSrc = fs.readFileSync(path.join(ROOT, 'api/index.js'), 'utf8');
+  assert.ok(idxSrc.includes("rootRedis.del(`${ns}arix:cache:bootstrap`)"), 'invalidateAnalyticsCache must delete arix:cache:bootstrap');
+  assert.ok(idxSrc.includes('patch.primary_error_code = cleanCode'), 'PATCH /api/errors/:id must persist primary_error_code');
+  assert.ok(idxSrc.includes('patch.source_name = cleanSrc'), 'PATCH /api/errors/:id must persist source_name');
+  assert.ok(idxSrc.includes('patch.question_ref = cleanText'), 'PATCH /api/errors/:id must persist question_ref');
+
+  const out = computeTier1Analytics({
+    errorLogs: [
+      { id: 'e1', error_date: '2026-04-10', section: 'legal', primary_error_code: 'LG_PRINCIPLE_MISREAD', root_cause: 'Rushed reading', status: 'Under Investigation', notes: '' }
+    ],
+    todayIso: '2026-04-15'
+  });
+  assert.equal(out.error_investigation.lifecycle.diagnosed_count, 1, 'Under Investigation errors must be counted in diagnosed_count');
+});
+
+console.log(`\nResult: ${passed}/${passed + failed} V10.2.1 evidence-integrity & runtime tests passed.\n`);
 if (failed > 0) process.exit(1);

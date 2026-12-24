@@ -874,7 +874,7 @@ function buildErrorInvestigationMatrix({ questionLogs, errorLogs, revisionItems,
   for (const e of errorLogs) {
     const st = String(e.status || 'New');
     if (st === 'New') lifecycle.new_count++;
-    else if (st === 'Action Taken' || st === 'Diagnosed') lifecycle.diagnosed_count++;
+    else if (st === 'Action Taken' || st === 'Under Investigation' || st === 'Diagnosed') lifecycle.diagnosed_count++;
     else if (st === 'Monitoring') lifecycle.monitoring_count++;
     else if (st === 'Resolved') {
       lifecycle.resolved_count++;

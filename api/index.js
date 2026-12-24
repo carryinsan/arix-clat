@@ -212,6 +212,7 @@ function createUserScopedRedis(rootRedis, userId) {
     releaseLock: (key, token) => rootRedis.releaseLock(`${ns}${key}`, token),
     invalidateAnalyticsCache: async () => {
       await Promise.all([
+        rootRedis.del(`${ns}arix:cache:bootstrap`),
         rootRedis.del(`${ns}analytics:bootstrap`),
         rootRedis.del(`${ns}analytics:twin`),
         rootRedis.del(`${ns}analytics:weekly`)
@@ -1695,6 +1696,9 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
         const nextStatus = ERROR_STATUS_FLOW.includes(body.status) ? body.status : prev[0].status;
         const nextRootCause = body.root_cause !== undefined ? cleanText(body.root_cause, 120) : prev[0].root_cause;
         const nextNotes = body.notes !== undefined ? cleanText(body.notes, 600) : prev[0].notes;
+        const nextPrimaryCode = body.primary_error_code !== undefined
+          ? (cleanText(body.primary_error_code, 32).toUpperCase() || prev[0].primary_error_code)
+          : prev[0].primary_error_code;
 
         // True Mastery Verification Gate — NO override_evidence bypass!
         let laterSessions = [];
@@ -1706,7 +1710,7 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
             db.select('mocks', `mock_date=gt.${prev[0].error_date}&select=id,mock_date&limit=50`),
             db.select(
               'error_logs',
-              `primary_error_code=eq.${encodeURIComponent(prev[0].primary_error_code)}&section=eq.${encodeURIComponent(prev[0].section)}&error_date=gt.${prev[0].error_date}&limit=5`
+              `primary_error_code=eq.${encodeURIComponent(nextPrimaryCode)}&section=eq.${encodeURIComponent(prev[0].section)}&error_date=gt.${prev[0].error_date}&limit=5`
             )
           ]);
           laterSessions = sessRows;
@@ -1741,6 +1745,21 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           notes: nextNotes,
           updated_at: new Date().toISOString()
         };
+        if (body.primary_error_code !== undefined) {
+          const cleanCode = cleanText(body.primary_error_code, 32).toUpperCase();
+          if (cleanCode) patch.primary_error_code = cleanCode;
+        }
+        if (body.secondary_error_code !== undefined) {
+          const cleanSec = cleanText(body.secondary_error_code, 32).toUpperCase();
+          patch.secondary_error_code = cleanSec || null;
+        }
+        if (body.source_name !== undefined) {
+          const cleanSrc = cleanText(body.source_name, 120);
+          if (cleanSrc) patch.source_name = cleanSrc;
+        }
+        if (body.question_ref !== undefined) {
+          patch.question_ref = cleanText(body.question_ref, 40);
+        }
         const updated = await db.update('error_logs', `id=eq.${id}`, patch);
         await logAudit('error_log', id, 'update', `Error ${prev[0].primary_error_code} -> ${nextStatus}`, {
           ...patch,
