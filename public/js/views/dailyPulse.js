@@ -1,13 +1,12 @@
-// View 2: V8 Smart Unified Practice & Mistake Logger (Question-by-Question + Quick Count)
+// View 2: V10.3 Smart Unified Practice & Mistake Logger (Question Grid + CSV/JSON Import with Live Preview + Quick Count)
 import { esc, apiFetch, localIsoDate, enqueueOffline } from '../api.js';
-
-const SECTION_LABELS = {
-  english: 'English Language',
-  legal: 'Legal Reasoning',
-  logical: 'Logical Reasoning',
-  qt: 'Quantitative Techniques',
-  gk: 'Current Affairs & GK'
-};
+import {
+  SECTION_LABELS,
+  parseQuestionImport,
+  DAILY_PRACTICE_SAMPLE_CSV,
+  DAILY_PRACTICE_SAMPLE_JSON,
+  downloadSampleFile
+} from '../importParser.js';
 
 function getCodesForSection(taxonomy, section) {
   const all = taxonomy?.codes || [];
@@ -39,6 +38,14 @@ export function renderDailyPulse(root, state, app) {
   let entryMode = 'smart_grid';
   let gridSection = sectionKeys[0] || 'english';
   let showAdvancedFields = false;
+
+  // CSV / JSON Import state (preserved across rerenders)
+  let impFormat = 'auto';
+  let impSource = '';
+  let impDate = today;
+  let impMinutes = 25;
+  let impRawText = '';
+
   const makeBlankQ = (n) => ({
     question_number: n,
     outcome: 'unclassified',
@@ -67,15 +74,22 @@ export function renderDailyPulse(root, state, app) {
             <div>
               <div class="kpi-label text-cyan">SEAMLESS PRACTICE + MISTAKE LOGGER</div>
               <h2 style="font-size:21px;">Log Your Practice &amp; Mark Every Question</h2>
-              <p class="small muted">Mark each question Right, Wrong, or Skipped. Any Wrong question automatically logs its Primary &amp; Secondary mistake into your Mistake Tracker and updates all analytics.</p>
+              <p class="small muted">Mark questions manually in the Grid, or bulk-import CSV/JSON with skills, difficulty, passage refs, confidence, and error codes + live preview.</p>
             </div>
             <div class="mode-switch" role="tablist">
               <button type="button" class="mode-switch-btn ${entryMode === 'smart_grid' ? 'active' : ''}" data-mode="smart_grid">Smart Question Grid</button>
+              <button type="button" class="mode-switch-btn ${entryMode === 'import_file' ? 'active' : ''}" data-mode="import_file">Import CSV / JSON</button>
               <button type="button" class="mode-switch-btn ${entryMode === 'quick_count' ? 'active' : ''}" data-mode="quick_count">Quick Count (30s)</button>
             </div>
           </div>
 
-          ${entryMode === 'smart_grid' ? renderSmartGridForm() : renderQuickCountForm()}
+          ${
+            entryMode === 'smart_grid'
+              ? renderSmartGridForm()
+              : entryMode === 'import_file'
+                ? renderImportForm()
+                : renderQuickCountForm()
+          }
         </div>
 
         <!-- Connected Question & Mistake Snapshot -->
@@ -109,7 +123,7 @@ export function renderDailyPulse(root, state, app) {
                           </div>`;
                       })
                       .join('')
-                  : '<p class="small muted">No practice sessions logged yet. Start with the Smart Question Grid above!</p>'
+                  : '<p class="small muted">No practice sessions logged yet. Start with the Smart Question Grid or Import CSV / JSON above!</p>'
               }
             </div>
           </div>
@@ -133,6 +147,11 @@ export function renderDailyPulse(root, state, app) {
                                 <strong class="mono">Q${q.question_number}</strong> · <span>${esc(q.source_name || 'Practice')}</span>
                                 <span class="tiny muted">(${esc(String(q.section || '').toUpperCase())} · ${esc(q.logged_date)})</span>
                                 ${
+                                  q.skill_key || q.difficulty_level || q.passage_ref || q.confidence_level
+                                    ? `<div class="tiny muted" style="margin-top:2px;">${[q.skill_key, q.difficulty_level, q.passage_ref, q.confidence_level ? `conf:${q.confidence_level}` : ''].filter(Boolean).map(esc).join(' · ')}</div>`
+                                    : ''
+                                }
+                                ${
                                   q.outcome === 'wrong' && q.primary_error_code
                                     ? `<div class="tiny text-red" style="margin-top:3px;">Primary: <strong>${esc(q.primary_error_code)}</strong>${q.secondary_error_code ? ` · Secondary: <strong>${esc(q.secondary_error_code)}</strong>` : ''}${q.root_cause ? ` · ${esc(q.root_cause)}` : ''}</div>`
                                     : ''
@@ -143,7 +162,7 @@ export function renderDailyPulse(root, state, app) {
                           </div>`;
                       })
                       .join('')
-                  : '<p class="small muted">Questions marked in the Smart Question Grid appear here and sync automatically with Mistake Tracker &amp; Smart Analytics.</p>'
+                  : '<p class="small muted">Questions marked in the Smart Question Grid or CSV/JSON Import appear here and sync automatically with Mistake Tracker &amp; Smart Analytics.</p>'
               }
             </div>
           </div>
@@ -153,6 +172,211 @@ export function renderDailyPulse(root, state, app) {
 
     wireEvents();
     if (entryMode === 'smart_grid') updateGridSummary();
+    if (entryMode === 'import_file') updateImportLivePreview();
+  }
+
+  function renderImportForm() {
+    const skillsBySec = {};
+    for (const s of state.skill_taxonomy || []) {
+      const k = s.section === 'quantitative' ? 'qt' : s.section;
+      if (!skillsBySec[k]) skillsBySec[k] = [];
+      skillsBySec[k].push(s.key);
+    }
+    return `
+      <form id="practice-import-form" class="stack" style="gap:12px;">
+        <div class="stepper-card" style="background:rgba(14,165,233,0.06);border-left:3px solid #0284c7;">
+          <div class="small"><strong>How it works:</strong> Select <strong>Book / Passage / Set Name</strong>, <strong>Date</strong>, and <strong>Total Minutes</strong> below. Each question's <strong>Section</strong>, <strong>Skill</strong>, <strong>Difficulty</strong>, <strong>Passage Ref</strong>, <strong>Confidence</strong>, and (for wrong answers) <strong>Primary Error</strong>, <strong>Secondary Error</strong> &amp; <strong>Root Cause</strong> are read directly from your CSV or JSON with an instant live preview before saving.</div>
+        </div>
+
+        <div class="grid grid-3" style="gap:10px;">
+          <div>
+            <label class="tiny muted" style="display:block;margin-bottom:4px;font-weight:600;">Book / Passage / Set Name *</label>
+            <input type="text" id="imp-source" placeholder="e.g., LegalEdge Mixed Practice Set 9" value="${esc(impSource)}" maxlength="100" required />
+          </div>
+          <div>
+            <label class="tiny muted" style="display:block;margin-bottom:4px;font-weight:600;">Date *</label>
+            <input type="date" id="imp-date" value="${esc(impDate)}" max="${esc(today)}" required />
+          </div>
+          <div>
+            <label class="tiny muted" style="display:block;margin-bottom:4px;font-weight:600;">Total Minutes *</label>
+            <input type="number" id="imp-minutes" min="1" max="600" value="${esc(impMinutes)}" required />
+          </div>
+        </div>
+
+        <div class="row-between" style="flex-wrap:wrap;gap:8px;align-items:center;">
+          <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;">
+            <span class="tiny muted" style="font-weight:700;">FORMAT:</span>
+            <select id="imp-format" style="width:auto;padding:5px 10px;font-size:0.82rem;">
+              <option value="auto" ${impFormat === 'auto' ? 'selected' : ''}>Auto-Detect (CSV / JSON)</option>
+              <option value="csv" ${impFormat === 'csv' ? 'selected' : ''}>CSV</option>
+              <option value="json" ${impFormat === 'json' ? 'selected' : ''}>JSON</option>
+            </select>
+            <label class="btn btn-outline btn-sm" style="cursor:pointer;margin:0;">
+              Upload .csv / .json
+              <input type="file" id="imp-file" accept=".csv,.json,.txt" style="display:none;" />
+            </label>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline btn-sm" id="imp-load-csv">Load Sample CSV</button>
+            <button type="button" class="btn btn-outline btn-sm" id="imp-load-json">Load Sample JSON</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="imp-dl-csv">Download CSV Sample</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="imp-dl-json">Download JSON Sample</button>
+          </div>
+        </div>
+
+        <div>
+          <label class="tiny muted" style="display:block;margin-bottom:4px;font-weight:600;">Paste CSV or JSON Question Data (Live Preview Updates Automatically)</label>
+          <textarea id="imp-text" rows="7" class="mono" style="font-size:12px;line-height:1.45;" placeholder="question_number,section,outcome,time_seconds,skill_key,difficulty,passage_ref,confidence,primary_error_code,secondary_error_code,root_cause,notes&#10;1,english,correct,42,en_main_idea,standard,RC-P1,high,,,,Clean read&#10;2,legal,wrong,68,le_fact_application,advanced,LE-P1,high,LE03,LE02,Rushed reading,Missed exception">${esc(impRawText)}</textarea>
+        </div>
+
+        <details class="stepper-card" style="padding:10px 14px;">
+          <summary class="small" style="cursor:pointer;font-weight:600;">View Supported Columns, JSON Keys &amp; 31 Valid CLAT Skill Keys</summary>
+          <div class="tiny muted" style="margin-top:8px;line-height:1.6;">
+            <div><strong>Required per row:</strong> <code>section</code> (<code>english</code>, <code>legal</code>, <code>logical</code>, <code>qt</code>, <code>gk</code>) and <code>outcome</code> (<code>correct</code> / <code>wrong</code> / <code>skipped</code>) — or <code>selected_option</code> + <code>correct_option</code>.</div>
+            <div><strong>Optional per row:</strong> <code>question_number</code>, <code>time_seconds</code>, <code>skill_key</code>, <code>difficulty</code> (<code>easy</code> / <code>standard</code> / <code>advanced</code>), <code>passage_ref</code>, <code>confidence</code> (<code>high</code> / <code>medium</code> / <code>low</code>), <code>topic_key</code>, <code>notes</code>.</div>
+            <div><strong>For Wrong rows:</strong> <code>primary_error_code</code> (e.g. <code>EN03</code>, <code>LE03</code>, <code>LR03</code>, <code>QT02</code>, <code>GK02</code>, <code>EX02</code>), <code>secondary_error_code</code>, <code>root_cause</code> (defaults to <code>Not sure</code>).</div>
+            <div style="margin-top:6px;"><strong>Valid Skill Keys:</strong></div>
+            ${Object.entries(skillsBySec)
+              .map(([sec, keys]) => `<div><strong>${esc(sec.toUpperCase())}:</strong> <code>${esc(keys.join(', '))}</code></div>`)
+              .join('')}
+          </div>
+        </details>
+
+        <!-- LIVE PREVIEW CONTAINER -->
+        <div id="imp-live-preview"></div>
+      </form>
+    `;
+  }
+
+  function updateImportLivePreview() {
+    const box = document.getElementById('imp-live-preview');
+    if (!box) return;
+    if (!impRawText.trim()) {
+      box.innerHTML = `<div class="stepper-card small muted">Paste CSV or JSON above (or click <strong>Load Sample CSV</strong> / <strong>Load Sample JSON</strong>) to see the live verification preview before saving.</div>`;
+      return;
+    }
+
+    const parsed = parseQuestionImport({
+      text: impRawText,
+      format: impFormat,
+      mode: 'practice',
+      taxonomy: state.taxonomy,
+      skillTaxonomy: state.skill_taxonomy || []
+    });
+
+    if (parsed.errors.length > 0 && !parsed.rows.length) {
+      box.innerHTML = `
+        <div class="stepper-card" style="border-left:4px solid #ef4444;background:rgba(239,68,68,0.06);">
+          <strong class="text-red">Could not parse import (${esc(parsed.format.toUpperCase())}):</strong>
+          <ul class="small" style="margin:6px 0 0;padding-left:18px;">
+            ${parsed.errors.slice(0, 8).map((e) => `<li>${esc(e)}</li>`).join('')}
+          </ul>
+        </div>`;
+      return;
+    }
+
+    const s = parsed.summary;
+    const hasBlocking = parsed.errors.length > 0;
+    box.innerHTML = `
+      <div class="stepper-card stack" style="gap:10px;border:1px solid rgba(14,165,233,0.35);">
+        <div class="row-between" style="flex-wrap:wrap;gap:8px;">
+          <div>
+            <div class="kpi-label text-cyan">LIVE IMPORT PREVIEW (${esc(parsed.format.toUpperCase())})</div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:4px;">
+              <span class="badge badge-cyan mono">${s.total} Qs</span>
+              <span class="badge badge-green mono">✓ ${s.correct} Right</span>
+              <span class="badge badge-red mono">✗ ${s.wrong} Wrong (${s.mistakesLinked} auto-mistakes)</span>
+              <span class="badge badge-gold mono">— ${s.skipped} Skipped</span>
+              <span class="small">Accuracy: <strong class="mono">${s.accuracy}%</strong></span>
+              <span class="small">Est. Score: <strong class="mono">${s.net_score} / ${s.max_marks}</strong></span>
+            </div>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;">
+            <span class="badge">Skills: ${s.skillsTagged}/${s.total}</span>
+            <span class="badge">Difficulty: ${s.difficultyTagged}/${s.total}</span>
+            <span class="badge">Passages: ${s.passageTagged}/${s.total}</span>
+            <span class="badge">Confidence: ${s.confidenceTagged}/${s.total}</span>
+          </div>
+        </div>
+
+        <div class="row" style="gap:6px;flex-wrap:wrap;">
+          ${s.bySection
+            .map(
+              (sec) =>
+                `<span class="badge badge-purple mono">${esc(sec.section.toUpperCase())}: ${sec.total} Qs (✓${sec.correct} ✗${sec.wrong} —${sec.skipped} · ${sec.accuracy}%)</span>`
+            )
+            .join('')}
+        </div>
+
+        ${
+          hasBlocking
+            ? `<div class="stepper-card" style="border-left:4px solid #ef4444;background:rgba(239,68,68,0.06);padding:8px 12px;">
+                <strong class="tiny text-red">Fix ${parsed.errors.length} row error(s) before saving:</strong>
+                <ul class="tiny" style="margin:4px 0 0;padding-left:16px;">${parsed.errors.slice(0, 6).map((e) => `<li>${esc(e)}</li>`).join('')}</ul>
+              </div>`
+            : ''
+        }
+
+        ${
+          parsed.warnings.length
+            ? `<div class="stepper-card" style="border-left:4px solid #f59e0b;background:rgba(245,158,11,0.06);padding:8px 12px;">
+                <strong class="tiny" style="color:#b45309;">${parsed.warnings.length} Notice(s) (safe to save):</strong>
+                <ul class="tiny" style="margin:4px 0 0;padding-left:16px;">${parsed.warnings.slice(0, 6).map((w) => `<li>${esc(w)}</li>`).join('')}</ul>
+              </div>`
+            : ''
+        }
+
+        <div class="table-wrap" style="max-height:320px;overflow:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Q#</th>
+                <th>Section</th>
+                <th>Outcome</th>
+                <th>Time</th>
+                <th>Skill</th>
+                <th>Difficulty</th>
+                <th>Passage Ref</th>
+                <th>Confidence</th>
+                <th>Primary Err</th>
+                <th>Secondary Err</th>
+                <th>Root Cause</th>
+                <th>Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${parsed.rows
+                .map((r) => {
+                  const oCls = r.outcome === 'correct' ? 'badge-green' : r.outcome === 'wrong' ? 'badge-red' : 'badge-gold';
+                  return `
+                    <tr>
+                      <td class="mono"><strong>Q${r.question_number}</strong></td>
+                      <td class="mono">${esc(r.section.toUpperCase())}</td>
+                      <td><span class="badge ${oCls}">${esc(r.outcome)}</span></td>
+                      <td class="mono tiny">${r.time_seconds ? `${r.time_seconds}s` : '—'}</td>
+                      <td class="mono tiny">${esc(r.skill_key || '—')}</td>
+                      <td class="tiny">${esc(r.difficulty_level || '—')}</td>
+                      <td class="mono tiny">${esc(r.passage_ref || '—')}</td>
+                      <td class="tiny">${esc(r.confidence_level || '—')}</td>
+                      <td class="mono tiny text-red">${r.outcome === 'wrong' ? esc(r.primary_error_code || 'NOT_SURE') : '—'}</td>
+                      <td class="mono tiny">${r.outcome === 'wrong' ? esc(r.secondary_error_code || '—') : '—'}</td>
+                      <td class="tiny">${r.outcome === 'wrong' ? esc(r.root_cause || 'Not sure') : '—'}</td>
+                      <td class="tiny muted">${esc(r.notes || '—')}</td>
+                    </tr>`;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="row-between" style="flex-wrap:wrap;gap:8px;padding-top:6px;">
+          <span class="tiny muted">Verify all rows above. Saving logs all ${s.total} questions and auto-creates ${s.mistakesLinked} linked Mistake Tracker entries.</span>
+          <button type="submit" class="btn btn-primary" id="imp-submit-btn" ${hasBlocking || !s.total ? 'disabled' : ''}>
+            Save Imported Practice (${s.total} Qs &amp; ${s.mistakesLinked} Mistake${s.mistakesLinked === 1 ? '' : 's'})
+          </button>
+        </div>
+      </div>
+    `;
   }
 
   function renderSmartGridForm() {
@@ -301,7 +525,7 @@ export function renderDailyPulse(root, state, app) {
             .join('')}
         </div>
         <div class="row-between">
-          <span class="small muted">Use Quick Count for fast volume tracking, or switch to Smart Question Grid to log Right/Wrong + Mistakes together.</span>
+          <span class="small muted">Use Quick Count for fast volume tracking, or switch to Smart Question Grid / Import CSV-JSON to log Right/Wrong + Mistakes together.</span>
           <button type="submit" class="btn btn-primary">Save Quick Session</button>
         </div>
       </form>
@@ -347,14 +571,140 @@ export function renderDailyPulse(root, state, app) {
         try {
           await apiFetch(`/api/sessions/${id}`, { method: 'DELETE' });
           app.toast('Session deleted.', 'info');
-          await app.refreshState(true);
+          await app.refreshState(true, { fresh: true });
         } catch (err) {
           app.toast(err.message, 'error');
         }
       });
     });
 
-    if (entryMode === 'smart_grid') {
+    if (entryMode === 'import_file') {
+      document.getElementById('imp-source')?.addEventListener('input', (e) => { impSource = e.target.value; });
+      document.getElementById('imp-date')?.addEventListener('change', (e) => { impDate = e.target.value; });
+      document.getElementById('imp-minutes')?.addEventListener('input', (e) => { impMinutes = Number(e.target.value || 25); });
+      document.getElementById('imp-format')?.addEventListener('change', (e) => {
+        impFormat = e.target.value;
+        updateImportLivePreview();
+      });
+      document.getElementById('imp-text')?.addEventListener('input', (e) => {
+        impRawText = e.target.value;
+        updateImportLivePreview();
+      });
+      document.getElementById('imp-file')?.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const txt = await file.text();
+        impRawText = txt;
+        if (file.name.toLowerCase().endsWith('.json')) impFormat = 'json';
+        else if (file.name.toLowerCase().endsWith('.csv')) impFormat = 'csv';
+        const ta = document.getElementById('imp-text');
+        if (ta) ta.value = txt;
+        const fmtSel = document.getElementById('imp-format');
+        if (fmtSel) fmtSel.value = impFormat;
+        if (!impSource) {
+          impSource = file.name.replace(/\.(csv|json|txt)$/i, '').slice(0, 100);
+          const srcEl = document.getElementById('imp-source');
+          if (srcEl) srcEl.value = impSource;
+        }
+        updateImportLivePreview();
+      });
+
+      document.getElementById('imp-load-csv')?.addEventListener('click', () => {
+        impFormat = 'csv';
+        impRawText = DAILY_PRACTICE_SAMPLE_CSV;
+        if (!impSource) impSource = 'Sample Mixed CLAT Practice Set';
+        renderPage();
+      });
+      document.getElementById('imp-load-json')?.addEventListener('click', () => {
+        impFormat = 'json';
+        impRawText = DAILY_PRACTICE_SAMPLE_JSON;
+        if (!impSource) impSource = 'Sample Mixed CLAT Practice Set';
+        renderPage();
+      });
+      document.getElementById('imp-dl-csv')?.addEventListener('click', () => {
+        downloadSampleFile('arixclat-daily-practice-sample.csv', DAILY_PRACTICE_SAMPLE_CSV, 'text/csv;charset=utf-8');
+        app.toast('Downloaded Daily Practice CSV sample.', 'info');
+      });
+      document.getElementById('imp-dl-json')?.addEventListener('click', () => {
+        downloadSampleFile('arixclat-daily-practice-sample.json', DAILY_PRACTICE_SAMPLE_JSON, 'application/json;charset=utf-8');
+        app.toast('Downloaded Daily Practice JSON sample.', 'info');
+      });
+
+      document.getElementById('practice-import-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const source = (document.getElementById('imp-source')?.value || '').trim();
+        const log_date = document.getElementById('imp-date')?.value || today;
+        const duration_minutes = Number(document.getElementById('imp-minutes')?.value || 25);
+        if (!source) {
+          app.toast('Enter a Book / Passage / Set Name first.', 'error');
+          return;
+        }
+
+        const parsed = parseQuestionImport({
+          text: impRawText,
+          format: impFormat,
+          mode: 'practice',
+          taxonomy: state.taxonomy,
+          skillTaxonomy: state.skill_taxonomy || []
+        });
+        if (parsed.errors.length || !parsed.rows.length) {
+          app.toast(parsed.errors[0] || 'No valid questions to import.', 'error');
+          return;
+        }
+
+        const btn = document.getElementById('imp-submit-btn');
+        if (btn) btn.disabled = true;
+
+        const payload = {
+          log_date,
+          session_label: source,
+          duration_minutes,
+          questions: parsed.rows.map((q) => ({
+            question_number: q.question_number,
+            section: q.section,
+            source_name: source,
+            outcome: q.outcome,
+            selected_option: q.selected_option,
+            correct_option: q.correct_option,
+            answer_key_status: q.answer_key_status,
+            time_seconds: q.time_seconds,
+            skill_key: q.skill_key,
+            topic_key: q.topic_key,
+            difficulty_level: q.difficulty_level,
+            confidence_level: q.confidence_level,
+            passage_ref: q.passage_ref,
+            primary_error_code: q.outcome === 'wrong' ? (q.primary_error_code || 'NOT_SURE') : null,
+            secondary_error_code: q.outcome === 'wrong' ? q.secondary_error_code : null,
+            root_cause: q.outcome === 'wrong' ? (q.root_cause || 'Not sure') : null,
+            notes: q.notes || ''
+          }))
+        };
+
+        try {
+          const res = await apiFetch('/api/sessions', { method: 'POST', body: payload });
+          const msg = `Imported ${res.questions_logged} question(s)${res.errors_auto_logged ? ` + ${res.errors_auto_logged} mistake(s) linked!` : '!'} (+${res.reward?.xp_awarded || 0} XP)`;
+          app.toast(msg, 'gold');
+          if (res.reward?.leveled_up) app.showLevelUp(res.reward.new_level);
+          impRawText = '';
+          impSource = '';
+          await app.refreshState(true, { fresh: true });
+        } catch (err) {
+          if (err.status === 409 && err.data?.code === 'DUPLICATE_SESSION') {
+            if (confirm(`${err.message}\n\nSave anyway?`)) {
+              const res = await apiFetch('/api/sessions', { method: 'POST', body: { ...payload, confirm_duplicate: true } });
+              app.toast(`Imported ${res.questions_logged} question(s) + ${res.errors_auto_logged || 0} mistake(s)!`, 'gold');
+              impRawText = '';
+              impSource = '';
+              await app.refreshState(true, { fresh: true });
+              return;
+            }
+          }
+          app.toast(err.message, 'error');
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      });
+    } else if (entryMode === 'smart_grid') {
       const secEl = document.getElementById('sg-section');
       secEl?.addEventListener('change', () => {
         gridSection = secEl.value;
@@ -366,7 +716,6 @@ export function renderDailyPulse(root, state, app) {
       root.querySelectorAll('[data-set-count]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const target = Number(btn.dataset.setCount);
-          const defCode = 'NOT_SURE';
           const next = [];
           for (let i = 0; i < target; i++) {
             next.push(questions[i] || makeBlankQ(i + 1));
@@ -377,7 +726,6 @@ export function renderDailyPulse(root, state, app) {
       });
 
       document.getElementById('sg-add-q')?.addEventListener('click', () => {
-        const defCode = 'NOT_SURE';
         questions.push(makeBlankQ(questions.length + 1));
         renderPage();
       });
@@ -485,13 +833,13 @@ export function renderDailyPulse(root, state, app) {
           const msg = `Saved ${res.questions_logged} question(s)${res.errors_auto_logged ? ` + ${res.errors_auto_logged} mistake(s) linked!` : '!'} (+${res.reward?.xp_awarded || 0} XP)`;
           app.toast(msg, 'gold');
           if (res.reward?.leveled_up) app.showLevelUp(res.reward.new_level);
-          await app.refreshState(true);
+          await app.refreshState(true, { fresh: true });
         } catch (err) {
           if (err.status === 409 && err.data?.code === 'DUPLICATE_SESSION') {
             if (confirm(`${err.message}\n\nSave anyway?`)) {
               const res = await apiFetch('/api/sessions', { method: 'POST', body: { ...payload, confirm_duplicate: true } });
               app.toast(`Saved ${res.questions_logged} question(s) + ${res.errors_auto_logged || 0} mistake(s)!`, 'gold');
-              await app.refreshState(true);
+              await app.refreshState(true, { fresh: true });
               return;
             }
           }
@@ -526,7 +874,7 @@ export function renderDailyPulse(root, state, app) {
           const res = await apiFetch('/api/sessions', { method: 'POST', body: payload });
           app.toast(`Saved ${total} questions (+${res.reward?.xp_awarded || 0} XP)`, 'gold');
           if (res.reward?.leveled_up) app.showLevelUp(res.reward.new_level);
-          await app.refreshState(true);
+          await app.refreshState(true, { fresh: true });
         } catch (err) {
           if (!navigator.onLine) {
             enqueueOffline('session', payload);

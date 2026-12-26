@@ -18,6 +18,30 @@ import {
 import { cleanText, clampInt } from './validator.js';
 import { getLocalIsoDate } from './time.js';
 
+function splitCsvLine(line) {
+  const out = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
 function parseCsvAnswerRows(csvText = '') {
   const lines = String(csvText || '')
     .replace(/\r\n?/g, '\n')
@@ -26,32 +50,70 @@ function parseCsvAnswerRows(csvText = '') {
     .filter(Boolean);
   if (!lines.length) return [];
 
+  const firstCols = splitCsvLine(lines[0]).map((c) => c.toLowerCase().replace(/[^a-z0-9_]/g, '_'));
+  const hasHeader = firstCols.some((h) => ['q_no', 'question_number', 'question', 'section', 'outcome', 'selected', 'selected_option'].includes(h));
+  const headerMap = {};
+  if (hasHeader) {
+    firstCols.forEach((h, idx) => { headerMap[h] = idx; });
+  }
+  const pick = (cols, aliases, fallbackIdx = -1) => {
+    if (hasHeader) {
+      for (const a of aliases) {
+        if (headerMap[a] !== undefined) return cols[headerMap[a]] ?? '';
+      }
+      return '';
+    }
+    return fallbackIdx >= 0 ? (cols[fallbackIdx] ?? '') : '';
+  };
+
   const rows = [];
-  const firstLower = lines[0].toLowerCase();
-  const startIdx = firstLower.includes('question') || firstLower.includes('q_no') || firstLower.includes('selected') ? 1 : 0;
+  const startIdx = hasHeader ? 1 : 0;
 
   for (let i = startIdx; i < lines.length; i++) {
-    const cols = lines[i].split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
+    const cols = splitCsvLine(lines[i]);
     if (cols.length < 2) continue;
-    const qNo = Number(cols[0]) || rows.length + 1;
-    const section = normalizeSectionKey(cols[1] || 'general');
-    const selected = String(cols[2] || '').trim().toUpperCase();
-    const correct = String(cols[3] || '').trim().toUpperCase();
-    const timeSec = cols[4] !== undefined && cols[4] !== '' ? Math.max(0, Math.round(Number(cols[4]) || 0)) : null;
-    const skillKey = cols[5] && SKILL_MAP[cols[5]] ? cols[5] : null;
-    const confidence = ['high', 'medium', 'low'].includes(String(cols[6] || '').toLowerCase())
-      ? String(cols[6]).toLowerCase()
-      : null;
+    const qNo = Number(pick(cols, ['question_number', 'q_no', 'q', 'question', 'num'], 0)) || rows.length + 1;
+    const section = normalizeSectionKey(pick(cols, ['section', 'sec'], 1) || 'general');
+    const selected = String(pick(cols, ['selected_option', 'selected', 'your_option', 'marked'], 2) || '').trim().toUpperCase();
+    const correct = String(pick(cols, ['correct_option', 'correct', 'answer_key', 'key'], 3) || '').trim().toUpperCase();
+    const rawOutcome = String(pick(cols, ['outcome', 'result', 'status'], -1) || '').trim().toLowerCase();
+    const normOutcome = rawOutcome === 'right' || rawOutcome === 'correct' ? 'correct'
+      : rawOutcome === 'wrong' || rawOutcome === 'incorrect' ? 'wrong'
+      : rawOutcome === 'skip' || rawOutcome === 'skipped' || rawOutcome === 'unattempted' ? 'skipped'
+      : '';
+    const timeRaw = pick(cols, ['time_seconds', 'time_sec', 'seconds', 'time'], 4);
+    const timeSec = timeRaw !== undefined && timeRaw !== '' ? Math.max(0, Math.round(Number(timeRaw) || 0)) : null;
+    const rawSkill = String(pick(cols, ['skill_key', 'skill'], 5) || '').trim();
+    const skillKey = rawSkill && SKILL_MAP[rawSkill] ? rawSkill : null;
+    const rawConf = String(pick(cols, ['confidence_level', 'confidence', 'conf'], 6) || '').trim().toLowerCase();
+    const confidence = ['high', 'medium', 'low'].includes(rawConf) ? rawConf : null;
+    const rawDiff = String(pick(cols, ['difficulty_level', 'difficulty', 'diff'], 7) || '').trim().toLowerCase();
+    const difficulty = rawDiff === 'hard' ? 'advanced' : rawDiff === 'medium' ? 'standard' : ['easy', 'standard', 'advanced'].includes(rawDiff) ? rawDiff : null;
+    const passageRef = String(pick(cols, ['passage_ref', 'passage', 'passage_id'], 8) || '').trim().slice(0, 80) || null;
+    const primaryErr = String(pick(cols, ['primary_error_code', 'primary_error', 'error_code', 'primary'], 9) || '').trim().toUpperCase() || null;
+    const secondaryErr = String(pick(cols, ['secondary_error_code', 'secondary_error', 'secondary'], 10) || '').trim().toUpperCase() || null;
+    const rootCause = String(pick(cols, ['root_cause', 'cause'], 11) || '').trim().slice(0, 100) || null;
+    const topicKey = String(pick(cols, ['topic_key', 'topic'], 12) || '').trim().slice(0, 80) || null;
+    const notes = String(pick(cols, ['notes', 'note', 'comment'], 13) || '').trim().slice(0, 500);
+    const rawKeyStatus = String(pick(cols, ['answer_key_status', 'key_status'], -1) || '').trim().toLowerCase();
     const validKey = ['A', 'B', 'C', 'D'].includes(correct);
     rows.push({
       question_number: qNo,
       section,
       selected_option: ['A', 'B', 'C', 'D'].includes(selected) ? selected : '',
       correct_option: validKey ? correct : '',
-      answer_key_status: validKey ? 'verified' : 'pending',
+      outcome: normOutcome || undefined,
+      answer_key_status: rawKeyStatus || (validKey ? 'verified' : (normOutcome ? 'self_reported' : 'pending')),
       time_seconds: timeSec,
       skill_key: skillKey,
-      confidence_level: confidence
+      difficulty_level: difficulty,
+      passage_ref: passageRef,
+      confidence_level: confidence,
+      primary_error_code: primaryErr,
+      secondary_error_code: secondaryErr,
+      root_cause: rootCause,
+      topic_key: topicKey,
+      notes
     });
   }
   return rows;
@@ -320,6 +382,14 @@ export async function handleV9Routes({
       const jobs = await db.select('mock_import_jobs', `id=eq.${encodeURIComponent(body.import_job_id)}&mock_id=eq.${encodeURIComponent(mockId)}&limit=1`);
       if (jobs[0] && Array.isArray(jobs[0].parsed_rows)) rawRows = jobs[0].parsed_rows;
     }
+    if (!rawRows.length && typeof body.json_text === 'string' && body.json_text.trim()) {
+      try {
+        const parsedJson = JSON.parse(body.json_text);
+        rawRows = Array.isArray(parsedJson) ? parsedJson : (Array.isArray(parsedJson?.questions) ? parsedJson.questions : (Array.isArray(parsedJson?.rows) ? parsedJson.rows : []));
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid JSON syntax in mock answer import.' });
+      }
+    }
     if (!rawRows.length && typeof body.csv_text === 'string') {
       rawRows = parseCsvAnswerRows(body.csv_text);
     }
@@ -331,8 +401,9 @@ export async function handleV9Routes({
     const marking = resolveMarkingScheme(bp, mock);
     const scored = scoreQuestionBundle(rawRows, marking);
 
-    // Replace any prior question_logs / auto-generated revision cards for this mock so re-import is clean
+    // Replace any prior question_logs / error_logs / auto-generated revision cards for this mock so re-import is clean
     await db.remove('question_logs', `mock_id=eq.${encodeURIComponent(mockId)}`).catch(() => {});
+    await db.remove('error_logs', `mock_id=eq.${encodeURIComponent(mockId)}`).catch(() => {});
     await db.remove('revision_items', `mock_id=eq.${encodeURIComponent(mockId)}`).catch(() => {});
 
     let mistakesAdded = 0;
@@ -531,11 +602,21 @@ export async function handleV9Routes({
 
     const selected = body.selected_option !== undefined ? String(body.selected_option || '').trim().toUpperCase() || null : existing.selected_option;
     const correct = body.correct_option !== undefined ? String(body.correct_option || '').trim().toUpperCase() || null : existing.correct_option;
-    const keyStatus = correct ? 'verified' : 'pending';
+    const explicitOutcome = body.outcome !== undefined ? String(body.outcome || '').trim().toLowerCase() : '';
+    let keyStatus = correct ? (existing.answer_key_status && existing.answer_key_status !== 'unverified_pending' ? existing.answer_key_status : 'verified') : (['correct', 'wrong', 'skipped'].includes(explicitOutcome) ? 'self_reported' : (existing.answer_key_status || 'pending'));
     let outcome = existing.outcome;
-    if (keyStatus === 'verified') {
+    if (correct) {
       outcome = !selected ? 'skipped' : selected === correct ? 'correct' : 'wrong';
+    } else if (['correct', 'wrong', 'skipped'].includes(explicitOutcome)) {
+      outcome = explicitOutcome;
     }
+
+    const rawDiff = body.difficulty_level !== undefined ? String(body.difficulty_level || '').trim().toLowerCase() : null;
+    const normDiff = rawDiff === null
+      ? existing.difficulty_level
+      : rawDiff === 'hard' ? 'advanced'
+      : rawDiff === 'medium' ? 'standard'
+      : ['easy', 'standard', 'advanced'].includes(rawDiff) ? rawDiff : null;
 
     const patch = {
       selected_option: selected,
@@ -543,10 +624,16 @@ export async function handleV9Routes({
       answer_key_status: keyStatus,
       outcome,
       skill_key: body.skill_key !== undefined ? (SKILL_MAP[body.skill_key] ? body.skill_key : null) : existing.skill_key,
-      confidence_level: body.confidence_level ?? existing.confidence_level ?? null,
-      primary_error_code: outcome === 'wrong' ? (body.primary_error_code || existing.primary_error_code || 'NOT_SURE') : null,
-      secondary_error_code: outcome === 'wrong' ? (body.secondary_error_code ?? existing.secondary_error_code ?? null) : null,
-      root_cause: outcome === 'wrong' ? (body.root_cause || existing.root_cause || 'Not sure') : null,
+      difficulty_level: normDiff,
+      passage_ref: body.passage_ref !== undefined ? (cleanText(body.passage_ref, 80) || null) : existing.passage_ref,
+      ...(body.passage_text !== undefined ? { passage_text: cleanText(body.passage_text, 8000) } : {}),
+      ...(body.question_text !== undefined ? { question_text: cleanText(body.question_text, 2000) } : {}),
+      ...(body.time_seconds !== undefined ? { time_seconds: body.time_seconds !== '' && body.time_seconds !== null ? Math.max(0, Math.round(Number(body.time_seconds) || 0)) : null } : {}),
+      ...(body.topic_key !== undefined ? { topic_key: cleanText(body.topic_key, 80) || null } : {}),
+      confidence_level: body.confidence_level !== undefined ? (['high', 'medium', 'low'].includes(String(body.confidence_level || '').toLowerCase()) ? String(body.confidence_level).toLowerCase() : null) : (existing.confidence_level ?? null),
+      primary_error_code: outcome === 'wrong' ? (cleanText(body.primary_error_code || existing.primary_error_code || 'NOT_SURE', 32).toUpperCase() || 'NOT_SURE') : null,
+      secondary_error_code: outcome === 'wrong' ? (body.secondary_error_code !== undefined ? (cleanText(body.secondary_error_code, 32).toUpperCase() || null) : (existing.secondary_error_code ?? null)) : null,
+      root_cause: outcome === 'wrong' ? (cleanText(body.root_cause || existing.root_cause || 'Not sure', 100) || 'Not sure') : null,
       diagnosis_status: body.diagnosis_status || 'student_confirmed',
       notes: body.notes !== undefined ? cleanText(body.notes, 500) : existing.notes,
       updated_at: new Date().toISOString()
@@ -560,6 +647,38 @@ export async function handleV9Routes({
         await db.update('question_logs', `id=eq.${encodeURIComponent(qId)}`, { error_log_id: null }).catch(() => {});
       }
       await db.update('revision_items', `question_log_id=eq.${encodeURIComponent(qId)}`, { state: 'withdrawn', updated_at: new Date().toISOString() }).catch(() => {});
+    } else {
+      if (existing.error_log_id) {
+        await db.update('error_logs', `id=eq.${existing.error_log_id}`, {
+          primary_error_code: patch.primary_error_code,
+          secondary_error_code: patch.secondary_error_code,
+          root_cause: patch.root_cause,
+          notes: patch.notes || existing.notes || '',
+          updated_at: new Date().toISOString()
+        }).catch(() => {});
+      } else {
+        const errIns = await db.insert('error_logs', {
+          error_date: existing.logged_date || todayIso,
+          section: existing.section,
+          mock_id: mockId,
+          question_ref: `Q${existing.question_number}`,
+          outcome: 'Wrong',
+          primary_error_code: patch.primary_error_code || 'NOT_SURE',
+          secondary_error_code: patch.secondary_error_code || null,
+          root_cause: patch.root_cause || 'Not sure',
+          confidence: patch.confidence_level === 'high' ? 'High' : patch.confidence_level === 'low' ? 'Low' : 'Medium',
+          occurrence_count: 1,
+          status: 'New',
+          notes: patch.notes || `${existing.source_name || 'Mock'} Q${existing.question_number}`,
+          question_log_id: qId,
+          question_number: existing.question_number,
+          source_name: existing.source_name || 'Mock'
+        }).catch(() => null);
+        const errRow = Array.isArray(errIns) ? errIns[0] : errIns;
+        if (errRow?.id) {
+          await db.update('question_logs', `id=eq.${encodeURIComponent(qId)}`, { error_log_id: errRow.id }).catch(() => {});
+        }
+      }
     }
 
     // Recompute mock totals strictly from this mock's question_logs

@@ -54,20 +54,33 @@ export function scoreQuestionBundle(rows = [], marking = { positive: 1, negative
     const scorableStatus = keyStatus !== 'unverified_pending';
     const timeSec = raw.time_seconds !== undefined && raw.time_seconds !== null && raw.time_seconds !== '' ? Math.max(0, Math.round(Number(raw.time_seconds) || 0)) : null;
 
+    const explicitOutcome = String(raw.outcome || '').trim().toLowerCase();
+    const hasExplicitOutcome = ['correct', 'wrong', 'skipped'].includes(explicitOutcome);
     let outcome = 'skipped';
-    if (!scorableStatus || !correct) {
+    let resolvedKeyStatus = correct ? keyStatus : 'unverified_pending';
+    if (correct && scorableStatus) {
+      if (!selected) {
+        outcome = 'skipped';
+        totalSkipped++;
+      } else if (selected === correct) {
+        outcome = 'correct';
+        totalCorrect++;
+      } else {
+        outcome = 'wrong';
+        totalWrong++;
+      }
+    } else if (!correct && hasExplicitOutcome && rawStatus !== 'pending' && rawStatus !== 'unverified' && rawStatus !== 'unverified_pending') {
+      outcome = explicitOutcome;
+      resolvedKeyStatus = ['official_key', 'human_verified', 'ai_generated', 'self_reported'].includes(keyStatus)
+        ? keyStatus
+        : 'self_reported';
+      if (outcome === 'correct') totalCorrect++;
+      else if (outcome === 'wrong') totalWrong++;
+      else totalSkipped++;
+    } else {
       // Unverified or pending extraction NEVER becomes a final wrong/correct outcome!
       outcome = 'pending';
       totalPending++;
-    } else if (!selected) {
-      outcome = 'skipped';
-      totalSkipped++;
-    } else if (selected === correct) {
-      outcome = 'correct';
-      totalCorrect++;
-    } else {
-      outcome = 'wrong';
-      totalWrong++;
     }
 
     if (timeSec !== null) totalTimeSec += timeSec;
@@ -100,7 +113,7 @@ export function scoreQuestionBundle(rows = [], marking = { positive: 1, negative
       section,
       selected_option: selected || null,
       correct_option: correct || null,
-      answer_key_status: correct ? keyStatus : 'unverified_pending',
+      answer_key_status: resolvedKeyStatus,
       outcome,
       time_seconds: timeSec,
       skill_key: skillKey,

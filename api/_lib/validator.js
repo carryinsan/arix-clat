@@ -518,7 +518,27 @@ export function validateQuestionItems(questions, tz = 'Asia/Kolkata', allowedSec
 
   for (let i = 0; i < questions.length; i++) {
     const q = questions[i] || {};
-    const sec = cleanText(q.section, 32).toLowerCase();
+    const rawSec = cleanText(q.section, 32).toLowerCase();
+    const secAlias = {
+      quantitative: 'qt',
+      quant: 'qt',
+      'quantitative techniques': 'qt',
+      maths: 'qt',
+      ca: 'gk',
+      'current affairs': 'gk',
+      'current affairs & gk': 'gk',
+      'general knowledge': 'gk',
+      'gk/ca': 'gk',
+      'english language': 'english',
+      rc: 'english',
+      en: 'english',
+      'legal reasoning': 'legal',
+      le: 'legal',
+      'logical reasoning': 'logical',
+      cr: 'logical',
+      lr: 'logical'
+    };
+    const sec = secAlias[rawSec] || rawSec;
     if (!allowedSet.has(sec)) {
       errors.push(`Question #${i + 1}: invalid section "${sec}".`);
       continue;
@@ -597,6 +617,9 @@ export function validateQuestionItems(questions, tz = 'Asia/Kolkata', allowedSec
       first_selected_option: q.first_selected_option ? cleanText(q.first_selected_option, 20) : null,
       confidence_level: ['high', 'medium', 'low'].includes(String(q.confidence_level || '').toLowerCase()) ? String(q.confidence_level).toLowerCase() : null,
       passage_ref: q.passage_ref ? cleanText(q.passage_ref, 80) : null,
+      selected_option: q.selected_option ? cleanText(String(q.selected_option).toUpperCase(), 4) : null,
+      correct_option: q.correct_option ? cleanText(String(q.correct_option).toUpperCase(), 4) : null,
+      answer_key_status: q.answer_key_status ? cleanText(String(q.answer_key_status).toLowerCase(), 32) : null,
       notes
     });
   }

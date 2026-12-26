@@ -1407,6 +1407,9 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
               ...(q.difficulty_level ? { difficulty_level: q.difficulty_level } : {}),
               ...(q.confidence_level ? { confidence_level: q.confidence_level } : {}),
               ...(q.passage_ref ? { passage_ref: q.passage_ref } : {}),
+              ...(q.selected_option ? { selected_option: q.selected_option } : {}),
+              ...(q.correct_option ? { correct_option: q.correct_option } : {}),
+              ...(q.answer_key_status ? { answer_key_status: q.answer_key_status } : {}),
               notes: q.notes
             });
             const qRow = Array.isArray(qInserted) ? qInserted[0] : qInserted;

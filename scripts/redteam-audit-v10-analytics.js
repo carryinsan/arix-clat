@@ -25,7 +25,7 @@ async function runTest(name, fn) {
   }
 }
 
-console.log('\n=== ArixCLAT V10.2.1 Evidence Integrity & Runtime Verification Audit (17 Tests) ===');
+console.log('\n=== ArixCLAT V10.3 CSV/JSON Import, Live Preview & Per-Mock Analysis Audit (19 Tests) ===');
 
 // TEST 1: Default Root Cause & Cross-Section Discovery Guard (P0-A)
 await runTest('1. Default root_cause is "Not sure" & never fabricates cross-section discoveries', () => {
@@ -456,5 +456,119 @@ await runTest('17. Mistake Tracker Edit modal, inline notes, Under Investigation
   assert.equal(out.error_investigation.lifecycle.diagnosed_count, 1, 'Under Investigation errors must be counted in diagnosed_count');
 });
 
-console.log(`\nResult: ${passed}/${passed + failed} V10.2.1 evidence-integrity & runtime tests passed.\n`);
+
+// TEST 18: V10.3 Daily Practice & Mock CSV/JSON Import Parser + Backend Validator/Scorer Compatibility
+await runTest('18. CSV/JSON import parser (Daily Practice + Mocks), in-app samples, multi-section validation & direct-outcome mock scoring', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const imp = await import(pathToFileURL(path.join(ROOT, 'public/js/importParser.js')).href);
+  const { validateQuestionItems } = await import(pathToFileURL(path.join(ROOT, 'api/_lib/validator.js')).href);
+  const { SKILL_TAXONOMY } = await import(pathToFileURL(path.join(ROOT, 'api/_lib/skills.js')).href);
+  const { ERROR_TAXONOMY } = await import(pathToFileURL(path.join(ROOT, 'api/_lib/taxonomy.js')).href);
+
+  const taxObj = { codes: ERROR_TAXONOMY };
+
+  // Daily Practice CSV & JSON samples
+  const dpCsv = imp.parseQuestionImport({ text: imp.DAILY_PRACTICE_SAMPLE_CSV, format: 'csv', mode: 'practice', taxonomy: taxObj, skillTaxonomy: SKILL_TAXONOMY });
+  assert.equal(dpCsv.errors.length, 0, `Daily Practice CSV sample had errors: ${dpCsv.errors.join('; ')}`);
+  assert.equal(dpCsv.rows.length, 6);
+  assert.equal(dpCsv.summary.bySection.length, 4, 'Daily Practice CSV sample spans 4 sections');
+  assert.equal(dpCsv.summary.mistakesLinked, 3);
+  assert.equal(dpCsv.rows[3].primary_error_code, 'LE03');
+  assert.equal(dpCsv.rows[3].secondary_error_code, 'LE02');
+  assert.equal(dpCsv.rows[3].passage_ref, 'LE-P1');
+  assert.equal(dpCsv.rows[3].difficulty_level, 'advanced');
+
+  const dpJson = imp.parseQuestionImport({ text: imp.DAILY_PRACTICE_SAMPLE_JSON, format: 'json', mode: 'practice', taxonomy: taxObj, skillTaxonomy: SKILL_TAXONOMY });
+  assert.equal(dpJson.errors.length, 0);
+  assert.equal(dpJson.rows.length, 6);
+
+  // Backend validator accepts multi-section imported Daily Practice rows directly
+  const valRes = validateQuestionItems(dpJson.rows);
+  assert.equal(valRes.valid, true, `validateQuestionItems rejected sample: ${(valRes.errors || []).join('; ')}`);
+  assert.equal(valRes.items.length, 6);
+  assert.equal(valRes.sectionCounts.qt, 1);
+
+  // Mock CSV & JSON samples
+  const mkCsv = imp.parseQuestionImport({ text: imp.MOCK_SAMPLE_CSV, format: 'csv', mode: 'mock', taxonomy: taxObj, skillTaxonomy: SKILL_TAXONOMY });
+  assert.equal(mkCsv.errors.length, 0, `Mock CSV sample had errors: ${mkCsv.errors.join('; ')}`);
+  assert.equal(mkCsv.rows.length, 6);
+  assert.equal(mkCsv.summary.bySection.length, 5, 'Mock CSV sample spans all 5 CLAT sections');
+  assert.equal(mkCsv.summary.mistakesLinked, 3);
+
+  const mkJson = imp.parseQuestionImport({ text: imp.MOCK_SAMPLE_JSON, format: 'json', mode: 'mock', taxonomy: taxObj, skillTaxonomy: SKILL_TAXONOMY });
+  assert.equal(mkJson.errors.length, 0);
+  assert.equal(mkJson.rows.length, 6);
+
+  // scoreQuestionBundle handles both option-based mock rows and direct-outcome rows
+  const scoredOpt = scoreQuestionBundle(mkJson.rows, { positive: 1, negative: 0.25 });
+  assert.equal(scoredOpt.summary.correct, 2);
+  assert.equal(scoredOpt.summary.wrong, 3);
+  assert.equal(scoredOpt.summary.skipped, 1);
+  assert.equal(scoredOpt.summary.net_score, 1.25);
+
+  const scoredDirect = scoreQuestionBundle([
+    { question_number: 1, section: 'legal', outcome: 'correct', skill_key: 'le_rule_extraction', difficulty_level: 'standard', passage_ref: 'LE-P1', confidence_level: 'high' },
+    { question_number: 2, section: 'legal', outcome: 'wrong', skill_key: 'le_fact_application', difficulty_level: 'advanced', passage_ref: 'LE-P1', confidence_level: 'high', primary_error_code: 'LE03', secondary_error_code: 'LE02', root_cause: 'Rushed reading' }
+  ], { positive: 1, negative: 0.25 });
+  assert.equal(scoredDirect.summary.correct, 1);
+  assert.equal(scoredDirect.summary.wrong, 1);
+  assert.equal(scoredDirect.summary.net_score, 0.75);
+  assert.equal(scoredDirect.rows[1].secondary_error_code, 'LE02');
+});
+
+// TEST 19: V10.3 Per-Mock Question Analysis + Runtime Render Stability for renderDailyPulse() & renderMocks()
+await runTest('19. Per-Mock Question Analysis (skill/difficulty/passage/confidence/errors) & runtime render of DailyPulse + Mocks', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const imp = await import(pathToFileURL(path.join(ROOT, 'public/js/importParser.js')).href);
+  const { renderDailyPulse } = await import(pathToFileURL(path.join(ROOT, 'public/js/views/dailyPulse.js')).href);
+  const { renderMocks } = await import(pathToFileURL(path.join(ROOT, 'public/js/views/mocks.js')).href);
+  const { SKILL_TAXONOMY } = await import(pathToFileURL(path.join(ROOT, 'api/_lib/skills.js')).href);
+  const { ERROR_TAXONOMY } = await import(pathToFileURL(path.join(ROOT, 'api/_lib/taxonomy.js')).href);
+
+  const mkParsed = imp.parseQuestionImport({ text: imp.MOCK_SAMPLE_JSON, format: 'json', mode: 'mock', taxonomy: { codes: ERROR_TAXONOMY }, skillTaxonomy: SKILL_TAXONOMY });
+  const analysis = imp.computeMockQuestionAnalysis(mkParsed.rows, SKILL_TAXONOMY, ERROR_TAXONOMY);
+  assert.equal(analysis.total_questions, 6);
+  assert.equal(analysis.wrong_count, 3);
+  assert.equal(analysis.high_conf_wrong, 1, 'Q3 is high-confidence wrong');
+  assert.equal(analysis.low_conf_correct, 1, 'Q4 is low-confidence correct');
+  assert.ok(analysis.by_skill.length >= 5);
+  assert.ok(analysis.by_passage.length >= 4);
+  assert.ok(analysis.primary_errors.some((e) => e.code === 'LE03'));
+  assert.ok(analysis.secondary_errors.some((e) => e.code === 'LE02'));
+  assert.ok(analysis.root_causes.some((r) => r.cause === 'Rushed reading'));
+
+  // Minimal DOM stub for runtime render verification
+  const origDoc = globalThis.document;
+  globalThis.document = { getElementById: () => null };
+  try {
+    let dpHtml = '';
+    const fakeEl1 = { set innerHTML(v) { dpHtml = String(v); }, get innerHTML() { return dpHtml; }, querySelector: () => null, querySelectorAll: () => [] };
+    const sharedState = {
+      local_today: '2026-12-26',
+      blueprint: { positive_mark: 1, negative_mark: 0.25, duration_minutes: 120, total_questions: 120, sections: [{ key: 'english', label: 'English', questions: 24, enabled: true }] },
+      sessions: [],
+      question_logs: mkParsed.rows.map((r, i) => ({ ...r, id: `q-${i}`, mock_id: 'm-1', logged_date: '2026-12-26' })),
+      mocks: [{ id: 'm-1', name: 'Mock 1', provider: 'LE', mock_date: '2026-12-26', mock_type: 'mini', net_score: 1.25, max_marks: 6, accuracy: 40, attempt_rate: 83.3, negative_marks: 0.75 }],
+      analytics: { detectors: [], question_analytics: { totals: { logged_questions: 6, correct: 2, wrong: 3, skipped: 1, accuracy_pct: 40 } } },
+      taxonomy: { codes: ERROR_TAXONOMY, root_causes: ['Not sure', 'Rushed reading'], status_flow: ['Open', 'Resolved'] },
+      skill_taxonomy: SKILL_TAXONOMY
+    };
+    const fakeApp = { navigate: () => {}, toast: () => {}, openModal: () => {}, closeModal: () => {}, refreshState: async () => {} };
+
+    renderDailyPulse(fakeEl1, sharedState, fakeApp);
+    assert.ok(dpHtml.includes('data-mode="import_file"'), 'Daily Pulse must render Import CSV / JSON mode button');
+
+    let mkHtml = '';
+    const fakeEl2 = { set innerHTML(v) { mkHtml = String(v); }, get innerHTML() { return mkHtml; }, querySelector: () => null, querySelectorAll: () => [] };
+    renderMocks(fakeEl2, sharedState, fakeApp);
+    assert.ok(mkHtml.includes('v9-load-sample-json'), 'Mocks must render Load Sample JSON button');
+    assert.ok(mkHtml.includes('mk-imp-live-preview'), 'Mocks must render Live Preview container');
+    assert.ok(mkHtml.includes('v9-mock-analysis-body'), 'Mocks must render Per-Mock Question Analysis container');
+  } finally {
+    if (origDoc === undefined) delete globalThis.document;
+    else globalThis.document = origDoc;
+  }
+});
+
+console.log(`\nResult: ${passed}/${passed + failed} V10.3 evidence-integrity & runtime tests passed.\n`);
 if (failed > 0) process.exit(1);
