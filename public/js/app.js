@@ -1,4 +1,4 @@
-// Main SPA Controller for ArixCLAT V6
+// Main SPA Controller for ArixCLAT V11
 import {
   apiFetch,
   esc,
@@ -19,6 +19,8 @@ import {
 import { destroyAllCharts } from './charts.js';
 import { cleanup3DScenes, playLevelUpCinematic } from './scene3d.js';
 import { renderDashboard } from './views/dashboard.js';
+import { renderCommand } from './views/command.js';
+import { renderSyllabus } from './views/syllabus.js';
 import { renderDailyPulse } from './views/dailyPulse.js';
 import { renderMocks } from './views/mocks.js';
 import { renderErrors } from './views/errors.js';
@@ -45,6 +47,8 @@ const AVATAR_GLYPHS = {
 
 const ROUTES = {
   dashboard: { title: 'Preparation Home', render: renderDashboard },
+  command: { title: 'Preparation Command System', render: renderCommand },
+  syllabus: { title: 'CLAT Syllabus Intelligence', render: renderSyllabus },
   'practice-lab': { title: 'CLAT Practice Lab', render: renderPracticeLab },
   'daily-pulse': { title: 'Smart Input & Practice Log', render: renderDailyPulse },
   mocks: { title: 'Mock & Answer Import Centre', render: renderMocks },
@@ -412,6 +416,13 @@ function wireChromeEvents() {
 
 wireChromeEvents();
 app.updateOfflineBadge();
+
+// V11 PWA Service Worker Registration (app shell offline cache; never caches /api/*)
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
 
 const initialToken = getToken();
 const hasCookie = hasPresenceCookie();

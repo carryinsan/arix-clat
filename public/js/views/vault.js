@@ -52,6 +52,41 @@ export function renderVault(root, state, app) {
 
     root.innerHTML = `
       <div class="stack">
+      ${state.v11?.recognition ? `
+      <!-- V11 Meaningful Recognition: Proof of Improvement, Mastery Certificates & Personal Best Museum -->
+      <div class="glass-card" style="border-top:4px solid #f59e0b;">
+        <div class="row-between" style="flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <div>
+            <div class="kpi-label text-cyan">EVIDENCE-BACKED RECOGNITION (REST DAYS PROTECTED)</div>
+            <h3 style="margin:0;">Proof of Improvement Cards, Mastery Certificates &amp; Personal Best Museum</h3>
+          </div>
+          <span class="badge badge-gold mono">${(state.v11.recognition.proof_of_improvement_cards || []).length} Proof Card(s) · ${(state.v11.recognition.mastery_certificates || []).length} Certificate(s)</span>
+        </div>
+        <div class="grid grid-3" style="gap:10px;margin-bottom:10px;">
+          <div class="stepper-card">
+            <div class="kpi-label text-cyan">PROOF OF IMPROVEMENT</div>
+            ${(state.v11.recognition.proof_of_improvement_cards || []).length
+              ? state.v11.recognition.proof_of_improvement_cards.map((c) => `<div style="margin-top:6px;"><strong>${esc(c.title)}</strong><div class="tiny muted">${esc(c.evidence)}</div></div>`).join('')
+              : '<div class="tiny muted" style="margin-top:6px;">Resolve a mistake, post a +3 mock surge, or apply a revised skill to unlock your first Proof Card.</div>'}
+          </div>
+          <div class="stepper-card">
+            <div class="kpi-label text-green">MASTERY CERTIFICATES (≥10 Qs, ≥2 DATES, ≥75%)</div>
+            ${(state.v11.recognition.mastery_certificates || []).length
+              ? state.v11.recognition.mastery_certificates.slice(0, 6).map((cert) => `<div style="margin-top:6px;"><strong>${esc(cert.skill_label)}</strong> <span class="badge badge-green mono">${cert.accuracy_pct}%</span><div class="tiny muted mono">n=${cert.sample_size} · ${cert.distinct_dates} dates (${esc(cert.first_date)} → ${esc(cert.latest_date)})</div></div>`).join('')
+              : '<div class="tiny muted" style="margin-top:6px;">Reach ≥75% accuracy across ≥10 scored questions on ≥2 dates in any skill to earn a verified certificate.</div>'}
+          </div>
+          <div class="stepper-card">
+            <div class="kpi-label" style="color:#d97706;">PERSONAL BEST MUSEUM</div>
+            <div class="tiny" style="margin-top:6px;line-height:1.6;">
+              <div><strong>Best Mock:</strong> ${state.v11.recognition.personal_best_museum?.best_comparable_mock ? `${esc(state.v11.recognition.personal_best_museum.best_comparable_mock.name)} (${state.v11.recognition.personal_best_museum.best_comparable_mock.net_score}/${state.v11.recognition.personal_best_museum.best_comparable_mock.max_marks})` : '—'}</div>
+              <div><strong>Best Section:</strong> ${state.v11.recognition.personal_best_museum?.best_section_performance ? `${esc(state.v11.recognition.personal_best_museum.best_section_performance.section)} (${state.v11.recognition.personal_best_museum.best_section_performance.accuracy}%)` : '—'}</div>
+              <div><strong>Biggest Jump:</strong> ${state.v11.recognition.personal_best_museum?.greatest_improvement ? `+${state.v11.recognition.personal_best_museum.greatest_improvement.delta} (${esc(state.v11.recognition.personal_best_museum.greatest_improvement.to)})` : '—'}</div>
+              <div><strong>Mistakes Eliminated:</strong> ${state.v11.recognition.personal_best_museum?.resolved_mistakes_total ?? 0}</div>
+            </div>
+          </div>
+        </div>
+      </div>` : ''}
+
         <!-- Prestige Identity Showcase Card (Privacy-Safe by Default) -->
         <div class="glass-card prestige-hero ${prestigeStyle === 'mythic' ? 'rarity-mythic' : prestigeStyle === 'prestige' ? 'gold-border' : ''}">
           <div class="row-between" style="margin-bottom:14px;align-items:flex-start;">

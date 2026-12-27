@@ -29,6 +29,8 @@ import { sanitizeOpenRouterKeys, maskOpenRouterKeys, MAX_OPENROUTER_KEYS, OPENRO
 import { computeV9AdvancedAnalytics, buildAdaptiveDailyPlan } from './_lib/v9engine.js';
 import { computeTier1Analytics } from './_lib/analytics_v10.js';
 import { handleV9Routes } from './_lib/v9routes.js';
+import { computeV11Bundle } from './_lib/v11engine.js';
+import { loadV11Store, handleV11Routes } from './_lib/v11routes.js';
 import {
   validateSessionInput,
   validateMockInput,
@@ -873,6 +875,24 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       safeProfile.metadata?.visual_mode ||
       (safeProfile.reduced_motion ? 'reduced_motion' : safeProfile.low_power_mode ? 'standard' : 'immersive');
 
+    const v11Store = await loadV11Store(db);
+    const v11TodayIso = getLocalIsoDate(safeProfile.timezone || 'Asia/Kolkata');
+    const v11Bundle = computeV11Bundle({
+      todayIso: v11TodayIso,
+      profile: safeProfile,
+      sessions,
+      timerSessions: studyTimerSessions,
+      dailyLogs,
+      mocks: mocksWithSections,
+      mockResults,
+      questionLogs,
+      errorLogs,
+      revisionItems,
+      currentAffairs,
+      planTasks: preparationTasks,
+      v11Store
+    });
+
     const state = {
       server_time: new Date().toISOString(),
       local_today: getLocalIsoDate(safeProfile.timezone || 'Asia/Kolkata'),
@@ -896,6 +916,7 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
       learning_events: learningEvents,
       today_plan: todayPlan,
       skill_taxonomy: SKILL_TAXONOMY,
+      v11: v11Bundle,
       audit_records: auditRecords,
       analytics: {
         confidence,
@@ -3311,6 +3332,23 @@ export function createHandler({ db: rootDb = defaultDb, redis: rootRedis = defau
           failed_items: failedItems,
           remaining_unprocessed: Math.max(0, queue.length - batch.length)
         });
+      }
+
+      // V11 Preparation Operating System Routes
+      if (pathname.startsWith('/api/v11/')) {
+        const v11Handled = await handleV11Routes({
+          req,
+          res,
+          pathname,
+          method,
+          db,
+          redis,
+          tz,
+          parseBody,
+          sendJson,
+          logAudit
+        });
+        if (v11Handled !== false) return v11Handled;
       }
 
       // V9 Complete Adaptive AI Preparation System Routes

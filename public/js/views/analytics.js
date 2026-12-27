@@ -1205,6 +1205,70 @@ function renderModuleReadiness(tier1) {
   `;
 }
 
+
+function renderV11ActionCentre(ac) {
+  if (!ac) return '';
+  const p = ac.periods || {};
+  const fmtPeriod = (w) => {
+    if (!w || w.current_acc === null) return 'No data';
+    const d = w.delta_acc !== null ? ` (${w.delta_acc >= 0 ? '+' : ''}${w.delta_acc}%)` : '';
+    return `${w.current_acc}%${d} · n=${w.current_n}`;
+  };
+  return `
+    <div class="glass-card" style="border-top:4px solid #0284c7;">
+      <div class="row-between" style="flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+        <div>
+          <div class="kpi-label text-cyan">V11 ANALYTICS ACTION CENTRE</div>
+          <h3 style="margin:0;font-size:18px;">What Changed, What's Costing Marks &amp; Your Top 3 Priorities</h3>
+        </div>
+        <div class="row" style="gap:6px;flex-wrap:wrap;">
+          <span class="badge badge-cyan mono">Evidence: ${esc(ac.reliability?.tier || 'LOW')} (${ac.reliability?.total_questions || 0} Qs · ${ac.reliability?.verified_pct || 0}% verified)</span>
+          <span class="badge mono">7d: ${esc(fmtPeriod(p.d7))}</span>
+          <span class="badge mono">30d: ${esc(fmtPeriod(p.d30))}</span>
+          <span class="badge mono">90d: ${esc(fmtPeriod(p.d90))}</span>
+        </div>
+      </div>
+
+      <div class="grid grid-3" style="gap:10px;margin-bottom:12px;">
+        <div class="stepper-card" style="border-left:3px solid #16a34a;">
+          <div class="kpi-label text-green">WHAT IMPROVED (14D VS PRIOR 14D)</div>
+          ${(ac.improved || []).length
+            ? ac.improved.map((x) => `<div class="tiny" style="margin-top:4px;"><strong>${esc(x.area)}</strong>: ${esc(x.previous)} → <strong class="text-green">${esc(x.current)}</strong> (${esc(x.delta)}, n=${x.n})</div>`).join('')
+            : '<div class="tiny muted" style="margin-top:4px;">Need ≥3 questions in both 14d windows to confirm a section gain.</div>'}
+        </div>
+        <div class="stepper-card" style="border-left:3px solid #ef4444;">
+          <div class="kpi-label text-red">WHAT DETERIORATED</div>
+          ${(ac.deteriorated || []).length
+            ? ac.deteriorated.map((x) => `<div class="tiny" style="margin-top:4px;"><strong>${esc(x.area)}</strong>: ${esc(x.previous)} → <strong class="text-red">${esc(x.current)}</strong> (${esc(x.delta)}, n=${x.n})</div>`).join('')
+            : '<div class="tiny muted" style="margin-top:4px;">No statistically noticeable 14d accuracy drop detected.</div>'}
+        </div>
+        <div class="stepper-card" style="border-left:3px solid #f59e0b;">
+          <div class="kpi-label" style="color:#d97706;">WHAT IS COSTING MARKS</div>
+          ${(ac.costing_marks || []).length
+            ? ac.costing_marks.map((c) => `<div class="tiny" style="margin-top:4px;"><strong>${esc(c.label)}</strong> · <span class="muted">${esc(c.impact)}</span></div>`).join('')
+            : '<div class="tiny muted" style="margin-top:4px;">No mark-drain patterns recorded yet.</div>'}
+        </div>
+      </div>
+
+      <div class="grid grid-3" style="gap:10px;">
+        ${(ac.top_priorities || [])
+          .map(
+            (pr) => `
+          <div class="stepper-card row-between" style="flex-direction:column;align-items:stretch;gap:8px;">
+            <div>
+              <span class="badge badge-purple">PRIORITY #${pr.rank}</span>
+              <div style="font-weight:700;margin-top:4px;">${esc(pr.title)}</div>
+              <div class="tiny muted" style="margin-top:2px;">${esc(pr.why)}</div>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" data-v11-goto="${esc(pr.route)}">${esc(pr.action_label)} →</button>
+          </div>`
+          )
+          .join('')}
+      </div>
+    </div>
+  `;
+}
+
 export function renderAnalytics(root, state, app, subModule = 'overview') {
   const tier1 = (hasActiveFilters() && filteredTier1Cache) ? filteredTier1Cache : state.analytics?.tier1;
   if (!tier1) {
@@ -1213,7 +1277,7 @@ export function renderAnalytics(root, state, app, subModule = 'overview') {
   }
 
   let moduleHtml = '';
-  if (subModule === 'overview') moduleHtml = renderModuleOverview(tier1);
+  if (subModule === 'overview') moduleHtml = renderV11ActionCentre(state.v11?.action_centre) + renderModuleOverview(tier1);
   else if (subModule === 'skills') moduleHtml = renderModuleSkills(tier1);
   else if (subModule === 'errors') moduleHtml = renderModuleErrors(tier1);
   else if (subModule === 'execution') moduleHtml = renderModuleExecution(tier1);
@@ -1236,6 +1300,9 @@ export function renderAnalytics(root, state, app, subModule = 'overview') {
   // Sub-nav pill clicks
   root.querySelectorAll('[data-ana-nav]').forEach((btn) => {
     btn.addEventListener('click', () => app.navigate(btn.dataset.anaNav));
+  });
+  root.querySelectorAll('[data-v11-goto]').forEach((btn) => {
+    btn.addEventListener('click', () => app.navigate(btn.dataset.v11Goto));
   });
 
   // Global Filter Bar handlers

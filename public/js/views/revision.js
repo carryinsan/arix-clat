@@ -6,14 +6,70 @@ export function renderRevision(root, state, app) {
   const today = state.local_today || new Date().toISOString().slice(0, 10);
   let items = (state.revision_items || []).filter((r) => r.state !== 'withdrawn');
   let revealed = false;
+  let sessionCap = 999; // 7 (10m), 14 (20m), 22 (30m), or 999 (All)
+  const ri = state.v11?.revision_intel || null;
 
   const draw = () => {
-    const due = items.filter((r) => String(r.due_date || today) <= today);
+    const allDue = items.filter((r) => String(r.due_date || today) <= today);
+    const due = allDue.slice(0, sessionCap);
     const activeCard = due[0] || null;
     const upcoming = items.filter((r) => String(r.due_date || today) > today);
 
     root.innerHTML = `
       <div class="stack">
+
+        <!-- V11 Revision Intelligence 2.0 -->
+        <div class="glass-card" style="border-top:3px solid #0284c7;">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <div>
+              <div class="kpi-label text-cyan">REVISION INTELLIGENCE 2.0 · TIMED SESSIONS &amp; 3-STAGE RETENTION</div>
+              <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px;">
+                <button type="button" class="chip-btn ${sessionCap === 7 ? 'active' : ''}" data-rev-cap="7">10m Session (${Math.min(7, allDue.length)} cards)</button>
+                <button type="button" class="chip-btn ${sessionCap === 14 ? 'active' : ''}" data-rev-cap="14">20m Session (${Math.min(14, allDue.length)} cards)</button>
+                <button type="button" class="chip-btn ${sessionCap === 22 ? 'active' : ''}" data-rev-cap="22">30m Session (${Math.min(22, allDue.length)} cards)</button>
+                <button type="button" class="chip-btn ${sessionCap === 999 ? 'active' : ''}" data-rev-cap="999">All Due (${allDue.length})</button>
+              </div>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap;">
+              ${activeCard ? `<button type="button" class="btn btn-outline btn-sm" id="v11-snooze-one">Snooze Card +2d</button>` : ''}
+              ${allDue.length > 5 ? `<button type="button" class="btn btn-outline btn-sm" id="v11-snooze-overdue">Reschedule Excess Overdue +3d</button>` : ''}
+            </div>
+          </div>
+          ${ri ? `
+          <div class="grid grid-3" style="gap:8px;margin-bottom:10px;">
+            <div class="stepper-card">
+              <div class="kpi-label">1. REVIEWED</div>
+              <div class="kpi-value text-cyan" style="font-size:20px;margin:0;">${ri.three_stage_mastery?.stage_1_reviewed ?? 0}</div>
+              <div class="tiny muted">Cards reviewed at least once</div>
+            </div>
+            <div class="stepper-card">
+              <div class="kpi-label">2. RECALLED</div>
+              <div class="kpi-value text-green" style="font-size:20px;margin:0;">${ri.three_stage_mastery?.stage_2_recalled ?? 0}</div>
+              <div class="tiny muted">Stable recall (≥6d interval or 2+ clean reps)</div>
+            </div>
+            <div class="stepper-card">
+              <div class="kpi-label">3. APPLIED IN TEST</div>
+              <div class="kpi-value" style="font-size:20px;margin:0;color:#7c3aed;">${ri.three_stage_mastery?.stage_3_applied_later ?? 0}</div>
+              <div class="tiny muted">Later scored question on same skill answered right</div>
+            </div>
+          </div>
+          <div class="grid grid-2" style="gap:8px;">
+            <div class="stepper-card">
+              <div class="tiny muted" style="font-weight:700;margin-bottom:4px;">7-Day Workload Forecast</div>
+              <div class="row" style="gap:6px;flex-wrap:wrap;">
+                ${(ri.workload_forecast_7d || []).map((f) => `<span class="badge mono">${esc(f.date.slice(5))}: ${f.due_count} (${f.est_minutes}m)</span>`).join('')}
+              </div>
+            </div>
+            <div class="stepper-card">
+              <div class="tiny muted" style="font-weight:700;margin-bottom:4px;">Retention Effectiveness (7d / 14d / 30d) &amp; Tough Cards</div>
+              <div class="row" style="gap:6px;flex-wrap:wrap;">
+                ${(ri.effectiveness_windows || []).map((w) => `<span class="badge badge-cyan mono">${w.horizon_days}d: ${w.retained_pct !== null ? `${w.retained_pct}%` : '—'} (n=${w.cards_reached})</span>`).join('')}
+                <span class="badge ${ri.difficult_cards?.length ? 'badge-red' : 'badge-green'} mono">${ri.difficult_cards?.length || 0} Difficult/Lapsed</span>
+              </div>
+            </div>
+          </div>` : ''}
+        </div>
+
         <div class="glass-card">
           <div class="row-between" style="flex-wrap:wrap;gap:10px;">
             <div>
@@ -177,6 +233,38 @@ export function renderRevision(root, state, app) {
         app.toast('Revision card added to your due queue!', 'gold');
         await app.refreshState(false);
         draw();
+      } catch (err) {
+        app.toast(err.message, 'error');
+      }
+    });
+
+
+    root.querySelectorAll('[data-rev-cap]').forEach((b) => {
+      b.addEventListener('click', () => {
+        sessionCap = Number(b.dataset.revCap || 999);
+        revealed = false;
+        draw();
+      });
+    });
+
+    document.getElementById('v11-snooze-one')?.addEventListener('click', async () => {
+      if (!activeCard) return;
+      try {
+        await apiFetch('/api/v11/revision/snooze', { method: 'POST', body: { item_ids: [activeCard.id], days: 2 } });
+        app.toast('Card snoozed +2 days.', 'info');
+        await app.refreshState(true, { fresh: true });
+      } catch (err) {
+        app.toast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('v11-snooze-overdue')?.addEventListener('click', async () => {
+      const excessIds = allDue.slice(5, 35).map((x) => x.id);
+      if (!excessIds.length) return;
+      try {
+        const res = await apiFetch('/api/v11/revision/snooze', { method: 'POST', body: { item_ids: excessIds, days: 3 } });
+        app.toast(`Rescheduled ${res.snoozed || 0} excess overdue card(s) to ${res.new_due_date}.`, 'gold');
+        await app.refreshState(true, { fresh: true });
       } catch (err) {
         app.toast(err.message, 'error');
       }

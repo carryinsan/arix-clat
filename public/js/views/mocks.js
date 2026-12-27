@@ -365,6 +365,54 @@ export function renderMocks(root, state, app) {
         <div id="v9-mock-studio-body"></div>
       </div>
 
+
+      <!-- V11 Mock Review Studio 2.0 (Pre-Mock Strategy + Post-Review Improvement Record) & Exam Execution Strategy Laboratory -->
+      <div class="glass-card" id="v11-execution-lab-card" style="border-top:4px solid #7c3aed;">
+        <div class="row-between" style="flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+          <div>
+            <div class="kpi-label text-cyan">MOCK REVIEW STUDIO 2.0 &amp; EXAM EXECUTION STRATEGY LABORATORY</div>
+            <h3 style="margin:0;font-size:18px;">Pre-Mock Strategy, Post-Review Learning Cycle &amp; Strategy Experiments</h3>
+            <p class="small muted">Plan section order, target score &amp; purpose before each mock, push corrective actions into Preparation Command, and test execution strategies strictly against ≥3 comparable mocks.</p>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline btn-sm" id="v11-mock-plan-btn">Pre/Post Mock Plan</button>
+            <button type="button" class="btn btn-primary btn-sm" id="v11-new-exp-btn">+ New Strategy Experiment</button>
+          </div>
+        </div>
+        ${state.v11?.execution_lab ? `
+        <div class="grid grid-3" style="gap:10px;margin-bottom:10px;">
+          <div class="stepper-card">
+            <div class="kpi-label">ANSWER CHANGES (FIRST VS FINAL)</div>
+            <div class="small mono" style="margin-top:4px;">Changed: <strong>${state.v11.execution_lab.answer_changes?.total_changed ?? 0}</strong> · Right: <strong class="text-green">${state.v11.execution_lab.answer_changes?.changed_to_right ?? 0}</strong> · Wrong: <strong class="text-red">${state.v11.execution_lab.answer_changes?.changed_to_wrong ?? 0}</strong></div>
+          </div>
+          <div class="stepper-card">
+            <div class="kpi-label">HIGH-TIME ZERO-RETURN Qs (≥90s)</div>
+            <div class="kpi-value ${(state.v11.execution_lab.high_time_low_return || []).length ? 'text-red' : 'text-green'}" style="font-size:20px;margin:2px 0 0;">${(state.v11.execution_lab.high_time_low_return || []).length}</div>
+          </div>
+          <div class="stepper-card">
+            <div class="kpi-label">BEST EXECUTION RECORDS</div>
+            <div class="tiny" style="margin-top:4px;">
+              Best Net: <strong>${state.v11.execution_lab.personal_bests?.best_net ? `${state.v11.execution_lab.personal_bests.best_net.score}/${state.v11.execution_lab.personal_bests.best_net.max}` : '—'}</strong> ·
+              Best Acc: <strong>${state.v11.execution_lab.personal_bests?.best_accuracy ? `${state.v11.execution_lab.personal_bests.best_accuracy.accuracy}%` : '—'}</strong>
+            </div>
+          </div>
+        </div>
+        ${(state.v11.execution_lab.experiments || []).length ? `
+        <div class="stack" style="gap:6px;">
+          ${state.v11.execution_lab.experiments.map((ex) => `
+            <div class="stepper-card row-between" style="flex-wrap:wrap;gap:8px;">
+              <div>
+                <strong>${esc(ex.title)}</strong> <span class="badge badge-purple">${esc(ex.experiment_type)}</span>
+                <div class="tiny muted">${esc(ex.hypothesis || ex.section_order || '')} · Started ${esc(ex.start_date)}</div>
+                <div class="tiny" style="margin-top:3px;"><strong>Verdict:</strong> ${esc(ex.verdict)}</div>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" data-del-exp="${esc(ex.id)}">Remove</button>
+            </div>
+          `).join('')}
+        </div>` : '<div class="tiny muted">No strategy experiments running yet. Click "+ New Strategy Experiment" to test a section order or time budget across upcoming mocks.</div>'}
+        ` : ''}
+      </div>
+
       <!-- Manual Aggregate Mock Registration & Smart 5-Section Result Cards -->
       <div class="glass-card glow">
         <div class="section-heading">
@@ -875,6 +923,136 @@ export function renderMocks(root, state, app) {
         updateMockImportPreview();
       }
     }
+  });
+
+
+  // === V11 MOCK REVIEW 2.0 PLAN & STRATEGY EXPERIMENT HANDLERS ===
+  document.getElementById('v11-mock-plan-btn')?.addEventListener('click', () => {
+    const activeId = document.getElementById('v9-studio-mock-select')?.value || mocksList[0]?.id || '';
+    if (!activeId) {
+      app.toast('Record or import a mock first to attach a Pre/Post Mock Review Plan.', 'info');
+      return;
+    }
+    const existingPlan = (state.v11?.mock_plans || {})[String(activeId)] || {};
+    const html = `
+      <form id="v11-mock-plan-form" class="stack" style="gap:10px;">
+        <div class="grid grid-2" style="gap:10px;">
+          <div>
+            <label class="tiny muted">Mock Purpose</label>
+            <select id="mp-purpose">
+              ${['benchmark', 'speed', 'accuracy', 'simulation'].map((p) => `<option value="${p}" ${(existingPlan.purpose || 'benchmark') === p ? 'selected' : ''}>${p}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="tiny muted">Target Net Score</label>
+            <input type="number" step="0.25" id="mp-target" value="${esc(existingPlan.target_score ?? '')}" placeholder="e.g., 98" />
+          </div>
+        </div>
+        <div>
+          <label class="tiny muted">Intended Section Order &amp; Time Budgets</label>
+          <input type="text" id="mp-order" value="${esc(existingPlan.section_order || '')}" placeholder="e.g., Legal (35m) → English (25m) → Logical (25m) → GK (15m) → QT (20m)" />
+        </div>
+        <div>
+          <label class="tiny muted">Pre-Mock Strategy Note</label>
+          <textarea id="mp-strategy" rows="2" placeholder="What specific execution rule are you testing?">${esc(existingPlan.intended_strategy || '')}</textarea>
+        </div>
+        <div>
+          <label class="tiny muted">Post-Review Corrective Actions (one per line)</label>
+          <textarea id="mp-actions" rows="3" placeholder="Drill Legal proviso exceptions (20 Qs)&#10;Cap QT caselets at 4 mins before skipping">${esc((existingPlan.corrective_actions || []).join('\n'))}</textarea>
+        </div>
+        <label class="row" style="gap:8px;cursor:pointer;">
+          <input type="checkbox" id="mp-push-cmd" style="width:auto;" checked />
+          <span class="small">Push corrective actions directly into Preparation Command weekly tasks</span>
+        </label>
+        <button type="submit" class="btn btn-primary">Save Permanent Mock Improvement Record</button>
+      </form>
+    `;
+    app.openModal('Mock Review Studio 2.0 — Pre/Post Learning Cycle', html);
+    document.getElementById('v11-mock-plan-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const actions = document.getElementById('mp-actions').value.split('\n').map((s) => s.trim()).filter(Boolean);
+      try {
+        const res = await apiFetch(`/api/v11/mocks/${encodeURIComponent(activeId)}/plan`, {
+          method: 'PUT',
+          body: {
+            purpose: document.getElementById('mp-purpose').value,
+            target_score: document.getElementById('mp-target').value,
+            section_order: document.getElementById('mp-order').value.trim(),
+            intended_strategy: document.getElementById('mp-strategy').value.trim(),
+            corrective_actions: actions,
+            push_to_command: document.getElementById('mp-push-cmd').checked,
+            mark_review_complete: actions.length > 0
+          }
+        });
+        app.closeModal();
+        app.toast(`Mock improvement record saved${res.pushed_tasks ? ` + ${res.pushed_tasks} task(s) pushed to Preparation Command!` : '!'}`, 'gold');
+        await app.refreshState(true, { fresh: true });
+      } catch (err) {
+        app.toast(err.message, 'error');
+      }
+    });
+  });
+
+  document.getElementById('v11-new-exp-btn')?.addEventListener('click', () => {
+    const html = `
+      <form id="v11-exp-form" class="stack" style="gap:10px;">
+        <div>
+          <label class="tiny muted">Experiment Title *</label>
+          <input type="text" id="ex-title" placeholder="e.g., Legal First + 35m Legal / 15m QT Split" required />
+        </div>
+        <div class="grid grid-2" style="gap:10px;">
+          <div>
+            <label class="tiny muted">Experiment Type</label>
+            <select id="ex-type">
+              <option value="section_order">Section Order</option>
+              <option value="time_allocation">Time Allocation</option>
+              <option value="attempt_strategy">Attempt / Skipping Rule</option>
+            </select>
+          </div>
+          <div>
+            <label class="tiny muted">Start Date</label>
+            <input type="date" id="ex-start" value="${esc(today)}" required />
+          </div>
+        </div>
+        <div>
+          <label class="tiny muted">Hypothesis</label>
+          <textarea id="ex-hyp" rows="2" placeholder="e.g., Shifting 5m from QT to Legal will raise Legal accuracy without losing net score."></textarea>
+        </div>
+        <button type="submit" class="btn btn-primary">Start Strategy Experiment</button>
+      </form>
+    `;
+    app.openModal('New Exam Execution Strategy Experiment', html);
+    document.getElementById('v11-exp-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await apiFetch('/api/v11/experiments', {
+          method: 'POST',
+          body: {
+            title: document.getElementById('ex-title').value.trim(),
+            experiment_type: document.getElementById('ex-type').value,
+            start_date: document.getElementById('ex-start').value,
+            hypothesis: document.getElementById('ex-hyp').value.trim()
+          }
+        });
+        app.closeModal();
+        app.toast('Strategy experiment started! Needs ≥3 comparable mocks before declaring a verdict.', 'gold');
+        await app.refreshState(true, { fresh: true });
+      } catch (err) {
+        app.toast(err.message, 'error');
+      }
+    });
+  });
+
+  root.querySelectorAll('[data-del-exp]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        await apiFetch(`/api/v11/experiments/${encodeURIComponent(btn.dataset.delExp)}`, { method: 'DELETE' });
+        app.toast('Experiment removed.', 'info');
+        await app.refreshState(true, { fresh: true });
+      } catch (err) {
+        app.toast(err.message, 'error');
+      }
+    });
   });
 
   // === AGGREGATE MOCK REGISTRATION ===

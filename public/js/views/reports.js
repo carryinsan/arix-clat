@@ -30,6 +30,40 @@ export function renderReports(root, state, app) {
 
   root.innerHTML = `
     <div class="stack">
+      <!-- V11 Personal Performance Portfolio + Data Accuracy & Undo Audit -->
+      <div class="glass-card" style="border-top:4px solid #7c3aed;">
+        <div class="row-between" style="flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+          <div>
+            <div class="kpi-label text-cyan">PERSONAL PERFORMANCE PORTFOLIO &amp; DATA ACCURACY AUDIT</div>
+            <h3 style="margin:0;">Longitudinal Preparation Portfolio &amp; Integrity Check</h3>
+            <p class="small muted">Export a complete formatted HTML/Print portfolio of your preparation timeline, syllabus coverage vs mastery, mock history, mistake resolutions, and evidence reliability.</p>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm" id="v11-export-portfolio-btn">Export Formatted Portfolio (.html)</button>
+            ${(state.v11?.undo_log || []).length ? `<button type="button" class="btn btn-outline btn-sm" id="v11-undo-last-btn">Undo Last Change (${state.v11.undo_log.length})</button>` : ''}
+          </div>
+        </div>
+        ${state.v11?.data_accuracy ? `
+        <div class="grid grid-4" style="gap:8px;">
+          <div class="stepper-card">
+            <div class="kpi-label">QUESTION-LEVEL MOCKS</div>
+            <div class="kpi-value text-cyan" style="font-size:20px;margin:0;">${state.v11.data_accuracy.question_level_mocks}/${state.v11.data_accuracy.total_mocks}</div>
+          </div>
+          <div class="stepper-card">
+            <div class="kpi-label">VERIFIED ANSWER KEYS</div>
+            <div class="kpi-value text-green" style="font-size:20px;margin:0;">${state.v11.data_accuracy.verified_key_questions}/${state.v11.data_accuracy.total_questions}</div>
+          </div>
+          <div class="stepper-card">
+            <div class="kpi-label">MISSING Q# / MISMATCHES</div>
+            <div class="kpi-value ${(state.v11.data_accuracy.missing_question_mocks?.length || state.v11.data_accuracy.reconciliation_mismatches?.length) ? 'text-red' : 'text-green'}" style="font-size:20px;margin:0;">${(state.v11.data_accuracy.missing_question_mocks?.length || 0) + (state.v11.data_accuracy.reconciliation_mismatches?.length || 0)}</div>
+          </div>
+          <div class="stepper-card">
+            <div class="kpi-label">UNTAGGED SKILL Qs</div>
+            <div class="kpi-value" style="font-size:20px;margin:0;">${state.v11.data_accuracy.untagged_skill_questions}</div>
+          </div>
+        </div>` : ''}
+      </div>
+
       <div class="glass-card glow">
         <div class="row-between">
           <div>
@@ -170,6 +204,41 @@ export function renderReports(root, state, app) {
     );
     downloadBlob([header.join(','), ...rows].join('\n'), `ArixCLAT_ErrorVault_${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv;charset=utf-8');
     app.toast('Error Vault CSV downloaded.');
+  });
+
+
+  document.getElementById('v11-export-portfolio-btn')?.addEventListener('click', () => {
+    const v11 = state.v11 || {};
+    const p = state.profile || {};
+    const htmlDoc = `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>ArixCLAT Personal Performance Portfolio — ${esc(p.aspirant_name || 'Aspirant')}</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:960px;margin:24px auto;padding:0 18px;color:#0f172a;line-height:1.55;}h1,h2{color:#0c4a6e;}table{width:100%;border-collapse:collapse;margin:12px 0;}th,td{border:1px solid #cbd5e1;padding:6px 10px;text-align:left;font-size:13px;}th{background:#f1f5f9;}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;}.card{border:1px solid #e2e8f0;border-radius:8px;padding:10px;background:#f8fafc;}</style></head><body>
+<h1>ArixCLAT Personal Performance Portfolio</h1>
+<p><strong>Aspirant:</strong> ${esc(p.aspirant_name || 'Aspirant')} · <strong>Target:</strong> ${esc(v11.countdown?.exam_name || 'CLAT UG 2028')} (${esc(v11.countdown?.exam_date || '')}) · <strong>Generated:</strong> ${new Date().toISOString().slice(0, 10)}</p>
+<div class="grid">
+  <div class="card"><strong>Syllabus Coverage</strong><br/>${v11.syllabus?.overall_completion_pct ?? 0}%</div>
+  <div class="card"><strong>Demonstrated Mastery</strong><br/>${v11.syllabus?.overall_demonstrated_mastery_pct ?? '—'}%</div>
+  <div class="card"><strong>Total Mocks</strong><br/>${(state.mocks || []).length}</div>
+  <div class="card"><strong>Evidence Reliability</strong><br/>${esc(v11.action_centre?.reliability?.tier || 'LOW')} (${v11.action_centre?.reliability?.total_questions || 0} Qs)</div>
+</div>
+<h2>Mock Performance History</h2>
+<table><thead><tr><th>Date</th><th>Mock</th><th>Type</th><th>Score</th><th>Accuracy</th><th>Neg Marks</th></tr></thead><tbody>
+${(state.mocks || []).map((m) => `<tr><td>${esc(m.mock_date)}</td><td>${esc(m.name)}</td><td>${esc(m.mock_type)}</td><td>${m.net_score}/${m.max_marks}</td><td>${m.accuracy}%</td><td>-${m.negative_marks}</td></tr>`).join('')}
+</tbody></table>
+<h2>Mastery Certificates &amp; Proof of Improvement</h2>
+<ul>${(v11.recognition?.proof_of_improvement_cards || []).map((c) => `<li><strong>${esc(c.title)}:</strong> ${esc(c.evidence)}</li>`).join('') || '<li>In progress — keep logging verified practice &amp; mocks.</li>'}</ul>
+</body></html>`;
+    downloadBlob(htmlDoc, `ArixCLAT_Performance_Portfolio_${new Date().toISOString().slice(0, 10)}.html`, 'text/html;charset=utf-8');
+    app.toast('Formatted Personal Performance Portfolio downloaded!', 'gold');
+  });
+
+  document.getElementById('v11-undo-last-btn')?.addEventListener('click', async () => {
+    try {
+      const res = await apiFetch('/api/v11/undo', { method: 'POST', body: {} });
+      app.toast(`Undid last ${res.undone?.entity || 'change'}.`, 'gold');
+      await app.refreshState(true, { fresh: true });
+    } catch (err) {
+      app.toast(err.message, 'error');
+    }
   });
 
   document.getElementById('btn-export-json')?.addEventListener('click', async () => {

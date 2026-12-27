@@ -1,0 +1,18 @@
+{
+  "name": "ArixCLAT — Personal CLAT Preparation Operating System",
+  "short_name": "ArixCLAT",
+  "description": "Evidence-backed CLAT preparation operating system: Preparation Command, Syllabus Intelligence, Mock Review Studio, Analytics Action Centre & Spaced Revision.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#0284c7",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -20,11 +20,49 @@ export function renderCurrentAffairs(root, state, app) {
   let items = Array.isArray(state.current_affairs) ? [...state.current_affairs] : [];
   let activeTheme = 'All';
 
+  const cov = state.v11?.ca_coverage || null;
   const draw = () => {
     const filtered = activeTheme === 'All' ? items : items.filter((c) => c.theme === activeTheme);
 
     root.innerHTML = `
       <div class="stack">
+        ${cov ? `
+        <!-- V11 Current Affairs Coverage & Retention Tracker -->
+        <div class="glass-card" style="border-top:3px solid #0284c7;">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <div>
+              <div class="kpi-label text-cyan">CURRENT AFFAIRS COVERAGE &amp; RETENTION TRACKER</div>
+              <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:4px;">
+                <span class="badge badge-cyan mono">Total: ${cov.total_topics}</span>
+                <span class="badge mono">Studied: ${cov.status_counts?.studied ?? 0}</span>
+                <span class="badge badge-gold mono">Revised: ${cov.status_counts?.revised ?? 0}</span>
+                <span class="badge badge-green mono">Retained: ${cov.status_counts?.retained ?? 0}</span>
+                <span class="badge badge-purple mono">Static-Linked: ${cov.static_linked_count}</span>
+                <span class="badge mono">Source-Verified: ${cov.source_verified_count}</span>
+              </div>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap;">
+              ${cov.unreviewed_alerts?.length ? `<span class="badge badge-red">${cov.unreviewed_alerts.length} Unreviewed (&gt;14d)</span>` : ''}
+              ${cov.old_revision_backlog?.length ? `<span class="badge badge-gold">${cov.old_revision_backlog.length} Old Backlog (&gt;30d)</span>` : ''}
+              ${cov.duplicate_warnings?.length ? `<span class="badge badge-red">${cov.duplicate_warnings.length} Possible Duplicate(s)</span>` : ''}
+            </div>
+          </div>
+          <div class="grid grid-2" style="gap:8px;">
+            <div class="stepper-card">
+              <div class="tiny muted" style="font-weight:700;margin-bottom:4px;">Monthly Coverage Map</div>
+              <div class="row" style="gap:5px;flex-wrap:wrap;">
+                ${(cov.by_month || []).length ? cov.by_month.map((m) => `<span class="badge mono">${esc(m.month)}: ${m.count}</span>`).join('') : '<span class="tiny muted">No months logged yet.</span>'}
+              </div>
+            </div>
+            <div class="stepper-card">
+              <div class="tiny muted" style="font-weight:700;margin-bottom:4px;">Theme-Wise Coverage</div>
+              <div class="row" style="gap:5px;flex-wrap:wrap;">
+                ${(cov.by_theme || []).length ? cov.by_theme.slice(0, 8).map((t) => `<span class="badge mono">${esc(t.theme)}: ${t.count}</span>`).join('') : '<span class="tiny muted">No themes logged yet.</span>'}
+              </div>
+            </div>
+          </div>
+        </div>` : ''}
+
         <div class="glass-card">
           <div class="row-between" style="flex-wrap:wrap;gap:10px;margin-bottom:12px;">
             <div>
