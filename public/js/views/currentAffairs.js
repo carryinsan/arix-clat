@@ -38,7 +38,7 @@ export function renderCurrentAffairs(root, state, app) {
                 <span class="badge badge-gold mono">Revised: ${cov.status_counts?.revised ?? 0}</span>
                 <span class="badge badge-green mono">Retained: ${cov.status_counts?.retained ?? 0}</span>
                 <span class="badge badge-purple mono">Static-Linked: ${cov.static_linked_count}</span>
-                <span class="badge mono">Source-Verified: ${cov.source_verified_count}</span>
+                <span class="badge mono">Source-Attributed: ${cov.source_attributed_count ?? cov.source_verified_count ?? 0}</span>
               </div>
             </div>
             <div class="row" style="gap:6px;flex-wrap:wrap;">

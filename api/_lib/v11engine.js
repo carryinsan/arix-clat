@@ -109,11 +109,22 @@ function canonicalSec(raw) {
   return s === 'quantitative' ? 'qt' : s;
 }
 
+export function isVerifiedQuestion(q) {
+  if (!q || typeof q !== 'object') return false;
+  const status = String(q.answer_key_status || '').toLowerCase().trim();
+  if (['official_key', 'human_verified', 'verified'].includes(status)) return true;
+  if (q.answer_key_verified === true && !['ai_generated', 'self_reported', 'pending', 'unverified'].includes(status)) {
+    return true;
+  }
+  return false;
+}
+
 // === 1. PREPARATION COMMAND SYSTEM ===
 export function computePreparationCommand({
   todayIso,
   planTasks = [],
   customBlocks = [],
+  taskOverrides = {},
   sessions = [],
   timerSessions = [],
   mocks = [],
@@ -126,18 +137,23 @@ export function computePreparationCommand({
   // Normalize all tasks (study_plan_tasks + V11 custom blocks)
   const normalizedTasks = [];
   for (const t of planTasks || []) {
+    const ov = (taskOverrides && taskOverrides[String(t.id)]) || {};
+    const rawSt = ov.status || t.status;
+    const normSt = TASK_STATUS_FLOW.includes(rawSt)
+      ? rawSt
+      : (rawSt === 'done' ? 'completed' : (rawSt === 'pending' ? 'not_started' : 'not_started'));
     normalizedTasks.push({
       id: t.id,
       source: 'plan_task',
-      date: String(t.plan_date || todayIso).slice(0, 10),
+      date: String(t.due_date || t.plan_date || todayIso).slice(0, 10),
       title: t.title || 'Planned Task',
       section: canonicalSec(t.section || 'general'),
       category: t.task_type || 'adaptive_plan',
-      planned_minutes: Math.max(5, Number(t.estimated_minutes || 25)),
-      actual_minutes: Number(t.actual_minutes || 0),
-      status: TASK_STATUS_FLOW.includes(t.status) ? t.status : (t.status === 'done' ? 'completed' : 'not_started'),
-      postpone_count: Number(t.postpone_count || 0),
-      notes: t.notes || t.rationale || ''
+      planned_minutes: Math.max(5, Number(t.expected_minutes ?? t.estimated_minutes ?? 25)),
+      actual_minutes: Number(ov.actual_minutes ?? t.actual_minutes ?? 0),
+      status: normSt,
+      postpone_count: Number(ov.postpone_count ?? t.postpone_count ?? 0),
+      notes: t.reason || t.notes || t.rationale || ''
     });
   }
   for (const b of customBlocks || []) {
@@ -177,11 +193,17 @@ export function computePreparationCommand({
       }
     }
   }
+  // Overlap-aware timer reconciliation: include timer sessions not already linked to a logged study_session
+  const loggedSessionIds = new Set((sessions || []).map((s) => String(s.id || '')).filter(Boolean));
   for (const ts of timerSessions || []) {
     const dt = String(ts.started_at || '').slice(0, 10);
     const mins = Math.round(Number(ts.duration_seconds || 0) / 60);
-    if (dt && mins > 0 && !actualByDate[dt]) {
-      actualByDate[dt] = (actualByDate[dt] || 0) + mins;
+    if (!dt || mins <= 0) continue;
+    if (ts.session_id && loggedSessionIds.has(String(ts.session_id))) continue;
+    actualByDate[dt] = (actualByDate[dt] || 0) + mins;
+    if (pastWeekDates.includes(dt)) {
+      const sec = canonicalSec(ts.section || 'general');
+      actualBySection[sec] = (actualBySection[sec] || 0) + mins;
     }
   }
 
@@ -205,10 +227,11 @@ export function computePreparationCommand({
   const weekCalendar = weekDates.map((date) => {
     const dayTasks = normalizedTasks.filter((t) => t.date === date);
     const plannedMins = dayTasks.reduce((a, t) => a + t.planned_minutes, 0);
-    const completedMins = dayTasks
+    // Never fabricate actual study time from planned_minutes without explicit actual_minutes evidence
+    const explicitTaskActualMins = dayTasks
       .filter((t) => t.status === 'completed' || t.status === 'partially_completed')
-      .reduce((a, t) => a + (t.actual_minutes || (t.status === 'partially_completed' ? Math.round(t.planned_minutes * 0.5) : t.planned_minutes)), 0);
-    const actualMins = Math.max(actualByDate[date] || 0, completedMins);
+      .reduce((a, t) => a + (Number(t.actual_minutes) > 0 ? Number(t.actual_minutes) : 0), 0);
+    const actualMins = Math.max(actualByDate[date] || 0, explicitTaskActualMins);
     const dObj = new Date(`${date}T00:00:00Z`);
     const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dObj.getUTCDay()];
     return {
@@ -272,22 +295,22 @@ export function computePreparationCommand({
   };
 }
 
-// Smart Reschedule helper: spreads overdue/unfinished tasks across next 6 days without overloading any day
+// Smart Reschedule helper: spreads overdue/unfinished tasks (custom + adaptive) across up to 14 days without EVER exceeding dailyBudget
 export function computeSmartReschedulePlan(overdueBlocks = [], existingBlocks = [], todayIso, dailyBudget = 180) {
   const loadByDate = {};
-  const candidateDates = Array.from({ length: 6 }, (_, i) => addDaysIso(todayIso, i));
+  const candidateDates = Array.from({ length: 14 }, (_, i) => addDaysIso(todayIso, i));
   for (const d of candidateDates) loadByDate[d] = 0;
   for (const b of existingBlocks || []) {
-    const dt = String(b.date || '').slice(0, 10);
+    const dt = String(b.date || b.due_date || '').slice(0, 10);
     if (loadByDate[dt] !== undefined && b.status !== 'completed' && b.status !== 'skipped') {
-      loadByDate[dt] += Number(b.planned_minutes || 30);
+      loadByDate[dt] += Number(b.planned_minutes ?? b.expected_minutes ?? 30);
     }
   }
 
   const moves = [];
   for (const task of overdueBlocks) {
-    const mins = Number(task.planned_minutes || 30);
-    let bestDate = candidateDates[0];
+    const mins = Number(task.planned_minutes ?? task.expected_minutes ?? 30);
+    let bestDate = null;
     let bestLoad = Infinity;
     for (const d of candidateDates) {
       if (loadByDate[d] + mins <= dailyBudget && loadByDate[d] < bestLoad) {
@@ -295,15 +318,26 @@ export function computeSmartReschedulePlan(overdueBlocks = [], existingBlocks = 
         bestDate = d;
       }
     }
-    if (bestLoad === Infinity) {
-      // Pick lightest day overall
-      bestDate = candidateDates.reduce((minD, d) => (loadByDate[d] < loadByDate[minD] ? d : minD), candidateDates[0]);
+    if (!bestDate) {
+      // Strict budget protection: do NOT silently overload any day beyond dailyBudget
+      moves.push({
+        id: task.id,
+        source: task.source || 'custom_block',
+        from_date: task.date || task.due_date,
+        to_date: null,
+        overflow_deferred: true,
+        reason: `Cannot fit ${mins}m within ${dailyBudget}m/day budget over next 14 days`,
+        postpone_count: Number(task.postpone_count || 0)
+      });
+      continue;
     }
     loadByDate[bestDate] += mins;
     moves.push({
       id: task.id,
-      from_date: task.date,
+      source: task.source || 'custom_block',
+      from_date: task.date || task.due_date,
       to_date: bestDate,
+      overflow_deferred: false,
       postpone_count: Number(task.postpone_count || 0) + 1
     });
   }
@@ -317,20 +351,23 @@ export function computeSyllabusIntelligence({
   currentAffairs = [],
   todayIso
 }) {
-  // Aggregate question performance by skill_key & topic_key
-  const skillStats = {};
+  // Aggregate verified vs provisional question performance by skill_key & topic_key
+  const verifiedSkillStats = {};
+  const provisionalSkillStats = {};
   const mockSkillStats = {};
   for (const q of questionLogs || []) {
     if (!['correct', 'wrong'].includes(q.outcome)) continue;
+    const verified = isVerifiedQuestion(q);
+    const targetBucket = verified ? verifiedSkillStats : provisionalSkillStats;
     const keys = [q.skill_key, q.topic_key].filter(Boolean);
     for (const k of keys) {
-      if (!skillStats[k]) skillStats[k] = { total: 0, correct: 0, wrong: 0, dates: new Set() };
-      skillStats[k].total++;
-      if (q.outcome === 'correct') skillStats[k].correct++;
-      else skillStats[k].wrong++;
-      if (q.logged_date) skillStats[k].dates.add(String(q.logged_date).slice(0, 10));
+      if (!targetBucket[k]) targetBucket[k] = { total: 0, correct: 0, wrong: 0, dates: new Set() };
+      targetBucket[k].total++;
+      if (q.outcome === 'correct') targetBucket[k].correct++;
+      else targetBucket[k].wrong++;
+      if (q.logged_date) targetBucket[k].dates.add(String(q.logged_date).slice(0, 10));
 
-      if (q.mock_id) {
+      if (q.mock_id && verified) {
         if (!mockSkillStats[k]) mockSkillStats[k] = { total: 0, correct: 0, wrong: 0, mocks: new Set() };
         mockSkillStats[k].total++;
         if (q.outcome === 'correct') mockSkillStats[k].correct++;
@@ -348,6 +385,8 @@ export function computeSyllabusIntelligence({
     let attempts = 0;
     let correct = 0;
     let wrong = 0;
+    let provAttempts = 0;
+    let provCorrect = 0;
     let mockAttempts = 0;
     let mockWrong = 0;
     let mockCorrect = 0;
@@ -355,11 +394,15 @@ export function computeSyllabusIntelligence({
 
     const lookupKeys = new Set([t.key, ...(t.skill_keys || [])]);
     for (const k of lookupKeys) {
-      if (skillStats[k]) {
-        attempts += skillStats[k].total;
-        correct += skillStats[k].correct;
-        wrong += skillStats[k].wrong;
-        for (const dt of skillStats[k].dates) distinctDates.add(dt);
+      if (verifiedSkillStats[k]) {
+        attempts += verifiedSkillStats[k].total;
+        correct += verifiedSkillStats[k].correct;
+        wrong += verifiedSkillStats[k].wrong;
+        for (const dt of verifiedSkillStats[k].dates) distinctDates.add(dt);
+      }
+      if (provisionalSkillStats[k]) {
+        provAttempts += provisionalSkillStats[k].total;
+        provCorrect += provisionalSkillStats[k].correct;
       }
       if (mockSkillStats[k]) {
         mockAttempts += mockSkillStats[k].total;
@@ -368,8 +411,9 @@ export function computeSyllabusIntelligence({
       }
     }
 
-    // Demonstrated mastery strictly requires real question evidence (never equated with completion!)
+    // Demonstrated mastery strictly requires VERIFIED answer-key question evidence (min 3 verified attempts)
     const demonstratedMasteryPct = attempts >= 3 ? Math.round((correct / attempts) * 100) : null;
+    const provisionalMasteryPct = provAttempts >= 3 ? Math.round((provCorrect / provAttempts) * 100) : null;
     const mockAccuracyPct = mockAttempts >= 2 ? Math.round((mockCorrect / mockAttempts) * 100) : null;
     const daysSinceRevised = saved.last_revised ? daysBetween(saved.last_revised, todayIso) : null;
 
@@ -384,6 +428,8 @@ export function computeSyllabusIntelligence({
       status,
       completion_pct: Math.round(completionWeight * 100),
       demonstrated_mastery_pct: demonstratedMasteryPct,
+      provisional_mastery_pct: provisionalMasteryPct,
+      provisional_attempts: provAttempts,
       evidence_attempts: attempts,
       evidence_dates: distinctDates.size,
       mock_attempts: mockAttempts,
@@ -444,7 +490,7 @@ export function computeSyllabusIntelligence({
     completion_vs_mastery_gap:
       overallMasteryPct !== null ? overallCompletionPct - overallMasteryPct : null,
     honest_disclosure:
-      'Syllabus Completion % tracks study stages logged by you; Demonstrated Mastery % is computed strictly from scored question evidence (min 3 attempts/topic). They are never conflated.',
+      'Syllabus Completion % tracks study stages logged by you; Demonstrated Mastery % is computed strictly from verified answer-key evidence (min 3 verified attempts/topic). Unverified outcomes are labeled separately as provisional.',
     sections,
     topics,
     alerts: {
@@ -530,27 +576,38 @@ export function computeExecutionLab({
     ? pool.reduce((b, m) => (Number(m.negative_marks) < Number(b.negative_marks) ? m : b), pool[0])
     : null;
 
-  // Evaluate user strategy experiments strictly with >=3 comparable mocks threshold
+  // Evaluate user strategy experiments strictly with >=3 baseline AND >=3 strategy-confirmed comparable test mocks
   const evaluatedExperiments = (experiments || []).map((exp) => {
     const start = String(exp.start_date || '1970-01-01').slice(0, 10);
+    const explicitIds = new Set((Array.isArray(exp.mock_ids) ? exp.mock_ids : []).map((x) => String(x)));
+    const targetOrder = String(exp.section_order || '').trim().toLowerCase();
     const before = pool.filter((m) => String(m.mock_date || '') < start);
-    const during = pool.filter((m) => String(m.mock_date || '') >= start);
+    const postStart = pool.filter((m) => String(m.mock_date || '') >= start);
+    const during = postStart.filter((m) => {
+      const mp = mockPlans[String(m.id)] || {};
+      if (explicitIds.has(String(m.id))) return true;
+      if (mp.experiment_id && String(mp.experiment_id) === String(exp.id)) return true;
+      if (mp.strategy_confirmed && targetOrder && String(mp.section_order || '').trim().toLowerCase() === targetOrder) return true;
+      return false;
+    });
+    const unconfirmedPostStart = postStart.length - during.length;
     const avgBefore = before.length ? round1(before.reduce((a, m) => a + Number(m.net_score || 0), 0) / before.length) : null;
     const avgDuring = during.length ? round1(during.reduce((a, m) => a + Number(m.net_score || 0), 0) / during.length) : null;
     const delta = avgBefore !== null && avgDuring !== null ? round1(avgDuring - avgBefore) : null;
     const sufficientEvidence = before.length >= 3 && during.length >= 3;
     const verdict = !sufficientEvidence
-      ? `Insufficient evidence (${before.length} baseline / ${during.length} test comparable mocks — need ≥3 each before declaring a strategy winner)`
+      ? `Insufficient evidence (${before.length} baseline / ${during.length} confirmed test mocks — need ≥3 each; ${unconfirmedPostStart} post-start mock(s) unconfirmed)`
       : delta >= 2
-        ? `Positive signal (+${delta} net marks across ${during.length} mocks)`
+        ? `Positive signal (+${delta} net marks across ${during.length} confirmed mocks)`
         : delta <= -2
-          ? `Negative signal (${delta} net marks across ${during.length} mocks)`
+          ? `Negative signal (${delta} net marks across ${during.length} confirmed mocks)`
           : `Neutral (${delta >= 0 ? '+' : ''}${delta} net marks — no clear separation yet)`;
 
     return {
       ...exp,
       baseline_mocks: before.length,
       test_mocks: during.length,
+      unconfirmed_post_start_mocks: unconfirmedPostStart,
       avg_before: avgBefore,
       avg_during: avgDuring,
       delta_net: delta,
@@ -731,11 +788,14 @@ export function computeActionCentre({
   errorLogs = [],
   revisionIntel = null
 }) {
+  const verifiedLogs = (questionLogs || []).filter((q) => isVerifiedQuestion(q));
+  const provisionalLogsCount = (questionLogs || []).filter((q) => ['correct', 'wrong'].includes(q.outcome) && !isVerifiedQuestion(q)).length;
+
   const windowStats = (days) => {
     const cutoff = addDaysIso(todayIso, -days);
     const prevCutoff = addDaysIso(todayIso, -days * 2);
-    const currQs = questionLogs.filter((q) => String(q.logged_date || '') >= cutoff && ['correct', 'wrong'].includes(q.outcome));
-    const prevQs = questionLogs.filter((q) => String(q.logged_date || '') >= prevCutoff && String(q.logged_date || '') < cutoff && ['correct', 'wrong'].includes(q.outcome));
+    const currQs = verifiedLogs.filter((q) => String(q.logged_date || '') >= cutoff && ['correct', 'wrong'].includes(q.outcome));
+    const prevQs = verifiedLogs.filter((q) => String(q.logged_date || '') >= prevCutoff && String(q.logged_date || '') < cutoff && ['correct', 'wrong'].includes(q.outcome));
     const currAcc = currQs.length ? round1((currQs.filter((q) => q.outcome === 'correct').length / currQs.length) * 100) : null;
     const prevAcc = prevQs.length ? round1((prevQs.filter((q) => q.outcome === 'correct').length / prevQs.length) * 100) : null;
     return {
@@ -757,8 +817,8 @@ export function computeActionCentre({
   const deteriorated = [];
 
   for (const sec of ['english', 'legal', 'logical', 'qt', 'gk']) {
-    const curr = questionLogs.filter((q) => canonicalSec(q.section) === sec && String(q.logged_date || '') >= c14 && ['correct', 'wrong'].includes(q.outcome));
-    const prev = questionLogs.filter((q) => canonicalSec(q.section) === sec && String(q.logged_date || '') >= p14 && String(q.logged_date || '') < c14 && ['correct', 'wrong'].includes(q.outcome));
+    const curr = verifiedLogs.filter((q) => canonicalSec(q.section) === sec && String(q.logged_date || '') >= c14 && ['correct', 'wrong'].includes(q.outcome));
+    const prev = verifiedLogs.filter((q) => canonicalSec(q.section) === sec && String(q.logged_date || '') >= p14 && String(q.logged_date || '') < c14 && ['correct', 'wrong'].includes(q.outcome));
     if (curr.length >= 3 && prev.length >= 3) {
       const ca = round1((curr.filter((q) => q.outcome === 'correct').length / curr.length) * 100);
       const pa = round1((prev.filter((q) => q.outcome === 'correct').length / prev.length) * 100);
@@ -813,7 +873,7 @@ export function computeActionCentre({
 
   // Evidence reliability
   const totalQs = (questionLogs || []).length;
-  const verifiedQs = (questionLogs || []).filter((q) => ['official_key', 'human_verified', 'verified'].includes(q.answer_key_status)).length;
+  const verifiedQs = verifiedLogs.length;
   const reliabilityTier = totalQs >= 80 && mocks.length >= 3 ? 'HIGH' : totalQs >= 25 || mocks.length >= 1 ? 'MODERATE' : 'LOW';
 
   // Top 3 highest-impact priorities with direct links
@@ -864,6 +924,7 @@ export function computeActionCentre({
       tier: reliabilityTier,
       total_questions: totalQs,
       verified_questions: verifiedQs,
+      provisional_questions: provisionalLogsCount,
       verified_pct: totalQs ? Math.round((verifiedQs / totalQs) * 100) : 0,
       mocks_count: (mocks || []).length
     },
@@ -949,7 +1010,7 @@ export function computeCurrentAffairsCoverage({
     total_topics: (currentAffairs || []).length,
     status_counts: { studied: studiedCount, revised: revisedCount, retained: retainedCount },
     static_linked_count: staticLinked,
-    source_verified_count: sourceVerified,
+    source_attributed_count: sourceVerified,
     by_month: Object.entries(byMonth)
       .map(([month, count]) => ({ month, count }))
       .sort((a, b) => b.month.localeCompare(a.month)),
@@ -969,7 +1030,8 @@ export function computeMeaningfulRecognition({
   questionLogs = [],
   errorLogs = [],
   dailyLogs = [],
-  revisionIntel = null
+  revisionIntel = null,
+  todayIso = new Date().toISOString().slice(0, 10)
 }) {
   const proofCards = [];
   const certificates = [];
@@ -1014,21 +1076,29 @@ export function computeMeaningfulRecognition({
     });
   }
 
-  // 4. Sustained consistency (rest-day protected: >= 5 active days in last 7 or >= 15 active days total)
-  const activeDays = (dailyLogs || []).filter((d) => Number(d.total_questions || 0) > 0 || Number(d.study_minutes || 0) >= 15).length;
-  if (activeDays >= 7) {
+  // 4. Sustained consistency (strictly within last 14 days so rest days remain protected, never all-time sum)
+  const recentCutoff14 = addDaysIso(todayIso, -13);
+  const recentActiveDays = new Set(
+    (dailyLogs || [])
+      .filter((d) => {
+        const dt = String(d.log_date || '').slice(0, 10);
+        return dt >= recentCutoff14 && dt <= todayIso && (Number(d.total_questions || 0) > 0 || Number(d.study_minutes || 0) >= 15 || Number(d.duration_minutes || 0) >= 15 || Number(d.questions_attempted || 0) > 0);
+      })
+      .map((d) => String(d.log_date || '').slice(0, 10))
+  ).size;
+  if (recentActiveDays >= 7) {
     proofCards.push({
       id: 'proof_consistency',
-      title: 'Sustained Preparation Cadence',
-      evidence: `${activeDays} active preparation days logged (rest days stay protected).`,
+      title: 'Sustained Recent Cadence',
+      evidence: `${recentActiveDays} active preparation days in the last 14 days (rest days stay protected).`,
       unlocked: true
     });
   }
 
-  // Evidence-Backed Mastery Certificates (skills with >= 10 attempts, >= 2 distinct dates, >= 75% accuracy)
+  // Evidence-Backed Mastery Certificates (strictly VERIFIED outcomes: >= 10 verified attempts, >= 2 distinct dates, >= 75% verified accuracy)
   const bySkill = {};
   for (const q of questionLogs || []) {
-    if (!q.skill_key || !['correct', 'wrong'].includes(q.outcome)) continue;
+    if (!q.skill_key || !['correct', 'wrong'].includes(q.outcome) || !isVerifiedQuestion(q)) continue;
     if (!bySkill[q.skill_key]) bySkill[q.skill_key] = { total: 0, correct: 0, dates: new Set() };
     bySkill[q.skill_key].total++;
     if (q.outcome === 'correct') bySkill[q.skill_key].correct++;
@@ -1053,8 +1123,9 @@ export function computeMeaningfulRecognition({
 
   // Personal Best Museum
   const bestMock = pool.length ? pool.reduce((b, m) => (Number(m.net_score) > Number(b.net_score) ? m : b), pool[0]) : null;
-  const bestSectionRow = (mockResults || []).length
-    ? mockResults.reduce((b, r) => (Number(r.accuracy || 0) > Number(b.accuracy || 0) && Number(r.attempted || 0) >= 5 ? r : b), mockResults[0])
+  const eligibleSectionRows = (mockResults || []).filter((r) => Number(r.attempted || 0) >= 5);
+  const bestSectionRow = eligibleSectionRows.length
+    ? eligibleSectionRows.reduce((b, r) => (Number(r.accuracy || 0) > Number(b.accuracy || 0) ? r : b), eligibleSectionRows[0])
     : null;
 
   return {
@@ -1192,6 +1263,7 @@ export function computeV11Bundle({
   const csvTemplates = Array.isArray(v11Store.csv_templates) ? v11Store.csv_templates : [];
   const examPlan = v11Store.exam_plan && typeof v11Store.exam_plan === 'object' ? v11Store.exam_plan : null;
   const undoLog = Array.isArray(v11Store.undo_log) ? v11Store.undo_log : [];
+  const taskOverrides = v11Store.task_overrides && typeof v11Store.task_overrides === 'object' ? v11Store.task_overrides : {};
 
   const dailyTargetMinutes = Number(examPlan?.daily_minutes_target || 180);
 
@@ -1199,6 +1271,7 @@ export function computeV11Bundle({
     todayIso,
     planTasks,
     customBlocks,
+    taskOverrides,
     sessions,
     timerSessions,
     mocks,
@@ -1247,7 +1320,8 @@ export function computeV11Bundle({
     questionLogs,
     errorLogs,
     dailyLogs,
-    revisionIntel: revision_intel
+    revisionIntel: revision_intel,
+    todayIso
   });
 
   const data_accuracy = computeDataAccuracyAudit({

@@ -1572,13 +1572,54 @@ Return ONLY valid JSON:
   if (taskPatchMatch && method === 'PATCH') {
     const taskId = decodeURIComponent(taskPatchMatch[1]);
     const body = await parseBody(req);
-    const status = ['pending', 'in_progress', 'completed', 'skipped', 'swapped'].includes(body.status) ? body.status : 'completed';
-    const updated = await db.update('preparation_tasks', `id=eq.${encodeURIComponent(taskId)}`, {
-      status,
+    const rawStatus = String(body.status || '').trim().toLowerCase();
+    const STATUS_MAP = {
+      not_started: 'pending',
+      pending: 'pending',
+      in_progress: 'in_progress',
+      partially_completed: 'in_progress',
+      completed: 'completed',
+      done: 'completed',
+      skipped: 'skipped',
+      swapped: 'swapped'
+    };
+    const dbStatus = STATUS_MAP[rawStatus];
+    if (!dbStatus) {
+      return sendJson(res, 400, {
+        error: `Unsupported task status "${body.status}". Allowed: not_started, pending, in_progress, partially_completed, completed, skipped, swapped.`
+      });
+    }
+    const patchRow = {
+      status: dbStatus,
       updated_at: new Date().toISOString()
-    });
+    };
+    if (body.due_date) patchRow.due_date = String(body.due_date).slice(0, 10);
+    const updated = await db.update('preparation_tasks', `id=eq.${encodeURIComponent(taskId)}`, patchRow);
+
+    // Persist V11 extended status (partially_completed) & optional actual_minutes without violating DB CHECK constraint
+    const ovRows = await db
+      .select('app_state_store', 'namespace=eq.v11&state_key=eq.task_overrides&limit=1')
+      .catch(() => []);
+    const overrides = (ovRows?.[0]?.data && typeof ovRows[0].data === 'object') ? { ...ovRows[0].data } : {};
+    const nextOv = { ...(overrides[taskId] || {}) };
+    if (rawStatus === 'partially_completed') nextOv.status = 'partially_completed';
+    else delete nextOv.status;
+    if (body.actual_minutes !== undefined && Number.isFinite(Number(body.actual_minutes))) {
+      nextOv.actual_minutes = clampInt(body.actual_minutes, 0, 480);
+    }
+    if (Object.keys(nextOv).length > 0) overrides[taskId] = nextOv;
+    else delete overrides[taskId];
+    await db.upsert(
+      'app_state_store',
+      { namespace: 'v11', state_key: 'task_overrides', data: overrides, updated_at: new Date().toISOString() },
+      'namespace,state_key'
+    ).catch(() => {});
+
     await redis.invalidateAnalyticsCache();
-    return sendJson(res, 200, { task: Array.isArray(updated) ? updated[0] : updated });
+    const taskOut = Array.isArray(updated) ? updated[0] : updated;
+    return sendJson(res, 200, {
+      task: taskOut ? { ...taskOut, v11_status: rawStatus === 'partially_completed' ? 'partially_completed' : dbStatus } : null
+    });
   }
 
   if (pathname === '/api/analytics/skill-map' && method === 'GET') {

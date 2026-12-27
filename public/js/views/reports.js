@@ -61,6 +61,15 @@ export function renderReports(root, state, app) {
             <div class="kpi-label">UNTAGGED SKILL Qs</div>
             <div class="kpi-value" style="font-size:20px;margin:0;">${state.v11.data_accuracy.untagged_skill_questions}</div>
           </div>
+        </div>
+        <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <div>
+              <strong class="small">Bulk Question Tagging &amp; Cleanup</strong>
+              <span class="tiny muted" style="margin-left:6px;">Select untagged or recent questions to assign Skill, Difficulty, Confidence, or Passage Ref in one action (with Undo).</span>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" id="v11-open-bulk-tag-btn">Open Bulk Question Tagger (${(state.question_logs || []).length} Qs)</button>
+          </div>
         </div>` : ''}
       </div>
 
@@ -207,28 +216,146 @@ export function renderReports(root, state, app) {
   });
 
 
+  document.getElementById('v11-open-bulk-tag-btn')?.addEventListener('click', () => {
+    const qLogs = (state.question_logs || []).slice(0, 80);
+    const untaggedFirst = [...qLogs].sort((a, b) => (a.skill_key ? 1 : 0) - (b.skill_key ? 1 : 0)).slice(0, 40);
+    const skills = state.skills_catalog || state.analytics?.advanced?.skills || [];
+    const skillOpts = skills.map((s) => `<option value="${esc(s.key || s.skill_key)}">${esc(s.label || s.skill || s.key)}</option>`).join('');
+    const html = `
+      <form id="v11-bulk-tag-form" class="stack" style="gap:10px;">
+        <div class="grid grid-2" style="gap:8px;">
+          <div>
+            <label class="tiny muted">Assign Skill (optional)</label>
+            <select id="bt-skill"><option value="">— Keep unchanged —</option>${skillOpts}</select>
+          </div>
+          <div>
+            <label class="tiny muted">Assign Difficulty (optional)</label>
+            <select id="bt-diff">
+              <option value="">— Keep unchanged —</option>
+              <option value="easy">Easy</option>
+              <option value="standard">Standard</option>
+              <option value="advanced">Advanced</option>
+            </select>
+          </div>
+          <div>
+            <label class="tiny muted">Assign Confidence (optional)</label>
+            <select id="bt-conf">
+              <option value="">— Keep unchanged —</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+          </div>
+          <div>
+            <label class="tiny muted">Assign Passage Ref (optional)</label>
+            <input type="text" id="bt-passage" placeholder="e.g., LE-P2 or RC-P1" />
+          </div>
+        </div>
+        <div style="max-height:240px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:8px;">
+          <div class="row-between" style="margin-bottom:6px;">
+            <strong class="tiny">Select Questions (${untaggedFirst.length} shown, untagged first)</strong>
+            <button type="button" class="btn btn-ghost btn-xs" id="bt-select-untagged">Select All Untagged</button>
+          </div>
+          ${untaggedFirst.map((q) => `
+            <label class="row" style="gap:8px;padding:4px 0;border-bottom:1px solid rgba(148,163,184,0.12);cursor:pointer;">
+              <input type="checkbox" class="bt-q-cb" value="${esc(q.id)}" data-untagged="${q.skill_key ? '0' : '1'}" style="width:auto;" />
+              <span class="tiny mono">#${esc(q.question_number || '?')} · ${esc(q.section || '')} · ${esc(q.outcome || '')} · ${esc(q.source_name || q.logged_date || '')} · skill: <strong>${esc(q.skill_key || 'UNTAGGED')}</strong></span>
+            </label>
+          `).join('') || '<p class="tiny muted">No question-level records logged yet.</p>'}
+        </div>
+        <button type="submit" class="btn btn-primary">Apply Bulk Tags to Selected Questions</button>
+      </form>
+    `;
+    app.openModal('Bulk Question Tagging (Reversible via Undo)', html);
+    document.getElementById('bt-select-untagged')?.addEventListener('click', () => {
+      document.querySelectorAll('.bt-q-cb').forEach((cb) => {
+        if (cb.dataset.untagged === '1') cb.checked = true;
+      });
+    });
+    document.getElementById('v11-bulk-tag-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const ids = [...document.querySelectorAll('.bt-q-cb:checked')].map((cb) => cb.value);
+      if (!ids.length) {
+        app.toast('Select at least one question first.', 'error');
+        return;
+      }
+      const body = { question_ids: ids };
+      const sk = document.getElementById('bt-skill')?.value;
+      const df = document.getElementById('bt-diff')?.value;
+      const cf = document.getElementById('bt-conf')?.value;
+      const pr = document.getElementById('bt-passage')?.value?.trim();
+      if (sk) body.skill_key = sk;
+      if (df) body.difficulty_level = df;
+      if (cf) body.confidence_level = cf;
+      if (pr) body.passage_ref = pr;
+      try {
+        const res = await apiFetch('/api/v11/questions/bulk-tag', { method: 'POST', body });
+        app.closeModal();
+        app.toast(`Updated ${res.updated || 0} question(s)${res.failed_count ? ` (${res.failed_count} failed)` : ''}. Undo available!`, 'gold');
+        await app.refreshState(true, { fresh: true });
+      } catch (err) {
+        app.toast(err.message, 'error');
+      }
+    });
+  });
+
   document.getElementById('v11-export-portfolio-btn')?.addEventListener('click', () => {
     const v11 = state.v11 || {};
     const p = state.profile || {};
+    const sylSections = v11.syllabus?.sections || [];
+    const sylTopics = (v11.syllabus?.topics || []).filter((t) => t.status !== 'Not Started' || t.evidence_attempts > 0);
+    const certs = v11.recognition?.mastery_certificates || [];
+    const proofCards = v11.recognition?.proof_of_improvement_cards || [];
+    const phases = v11.countdown?.phases || [];
+    const resolvedErrs = (state.error_logs || []).filter((e) => e.status === 'Resolved');
+    const pb = v11.recognition?.personal_best_museum || {};
+
     const htmlDoc = `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>ArixCLAT Personal Performance Portfolio — ${esc(p.aspirant_name || 'Aspirant')}</title>
-<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:960px;margin:24px auto;padding:0 18px;color:#0f172a;line-height:1.55;}h1,h2{color:#0c4a6e;}table{width:100%;border-collapse:collapse;margin:12px 0;}th,td{border:1px solid #cbd5e1;padding:6px 10px;text-align:left;font-size:13px;}th{background:#f1f5f9;}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;}.card{border:1px solid #e2e8f0;border-radius:8px;padding:10px;background:#f8fafc;}</style></head><body>
+<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:980px;margin:24px auto;padding:0 18px;color:#0f172a;line-height:1.55;}h1,h2,h3{color:#0c4a6e;}h2{border-bottom:2px solid #e2e8f0;padding-bottom:4px;margin-top:26px;}table{width:100%;border-collapse:collapse;margin:12px 0;}th,td{border:1px solid #cbd5e1;padding:6px 10px;text-align:left;font-size:13px;}th{background:#f1f5f9;}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;}.card{border:1px solid #e2e8f0;border-radius:8px;padding:10px;background:#f8fafc;}.muted{color:#475569;font-size:12px;}</style></head><body>
 <h1>ArixCLAT Personal Performance Portfolio</h1>
-<p><strong>Aspirant:</strong> ${esc(p.aspirant_name || 'Aspirant')} · <strong>Target:</strong> ${esc(v11.countdown?.exam_name || 'CLAT UG 2028')} (${esc(v11.countdown?.exam_date || '')}) · <strong>Generated:</strong> ${new Date().toISOString().slice(0, 10)}</p>
+<p><strong>Aspirant:</strong> ${esc(p.aspirant_name || 'Aspirant')} · <strong>Target:</strong> ${esc(v11.countdown?.exam_name || 'CLAT UG 2028')} (${esc(v11.countdown?.exam_date || '')}, ${v11.countdown?.days_remaining ?? '—'} days left) · <strong>Generated:</strong> ${new Date().toISOString().slice(0, 10)}</p>
 <div class="grid">
-  <div class="card"><strong>Syllabus Coverage</strong><br/>${v11.syllabus?.overall_completion_pct ?? 0}%</div>
-  <div class="card"><strong>Demonstrated Mastery</strong><br/>${v11.syllabus?.overall_demonstrated_mastery_pct ?? '—'}%</div>
+  <div class="card"><strong>Syllabus Completion</strong><br/>${v11.syllabus?.overall_completion_pct ?? 0}%</div>
+  <div class="card"><strong>Verified Mastery</strong><br/>${v11.syllabus?.overall_demonstrated_mastery_pct !== null && v11.syllabus?.overall_demonstrated_mastery_pct !== undefined ? `${v11.syllabus.overall_demonstrated_mastery_pct}%` : 'Need verified Qs'}</div>
   <div class="card"><strong>Total Mocks</strong><br/>${(state.mocks || []).length}</div>
-  <div class="card"><strong>Evidence Reliability</strong><br/>${esc(v11.action_centre?.reliability?.tier || 'LOW')} (${v11.action_centre?.reliability?.total_questions || 0} Qs)</div>
+  <div class="card"><strong>Evidence Reliability</strong><br/>${esc(v11.action_centre?.reliability?.tier || 'LOW')} (${v11.action_centre?.reliability?.verified_questions || 0}/${v11.action_centre?.reliability?.total_questions || 0} verified Qs)</div>
 </div>
-<h2>Mock Performance History</h2>
-<table><thead><tr><th>Date</th><th>Mock</th><th>Type</th><th>Score</th><th>Accuracy</th><th>Neg Marks</th></tr></thead><tbody>
-${(state.mocks || []).map((m) => `<tr><td>${esc(m.mock_date)}</td><td>${esc(m.name)}</td><td>${esc(m.mock_type)}</td><td>${m.net_score}/${m.max_marks}</td><td>${m.accuracy}%</td><td>-${m.negative_marks}</td></tr>`).join('')}
+
+<h2>1. Preparation Timeline &amp; Phases</h2>
+<table><thead><tr><th>Phase</th><th>Target Date</th><th>Target Syllabus %</th><th>Target Mocks</th></tr></thead><tbody>
+${phases.map((ph) => `<tr><td><strong>${esc(ph.name)}</strong></td><td>${esc(ph.target_date)}</td><td>${ph.target_syllabus_pct}%</td><td>${ph.target_mocks}</td></tr>`).join('') || '<tr><td colspan="4">Default preparation timeline active.</td></tr>'}
 </tbody></table>
-<h2>Mastery Certificates &amp; Proof of Improvement</h2>
-<ul>${(v11.recognition?.proof_of_improvement_cards || []).map((c) => `<li><strong>${esc(c.title)}:</strong> ${esc(c.evidence)}</li>`).join('') || '<li>In progress — keep logging verified practice &amp; mocks.</li>'}</ul>
+
+<h2>2. Detailed CLAT Syllabus History (Completion vs Verified Mastery)</h2>
+<p class="muted">${esc(v11.syllabus?.honest_disclosure || '')}</p>
+<table><thead><tr><th>Section</th><th>Topics</th><th>Retained</th><th>Completion %</th><th>Verified Mastery %</th></tr></thead><tbody>
+${sylSections.map((s) => `<tr><td><strong>${esc(s.section.toUpperCase())}</strong></td><td>${s.topic_count}</td><td>${s.retained_count}</td><td>${s.completion_pct}%</td><td>${s.demonstrated_mastery_pct !== null ? `${s.demonstrated_mastery_pct}% (${s.evidence_topics} topics)` : '—'}</td></tr>`).join('')}
+</tbody></table>
+${sylTopics.length ? `<table><thead><tr><th>Topic</th><th>Section</th><th>Stage</th><th>Verified Mastery</th><th>Last Studied / Revised</th></tr></thead><tbody>
+${sylTopics.map((t) => `<tr><td>${esc(t.title)}</td><td>${esc(t.section.toUpperCase())}</td><td>${esc(t.status)}</td><td>${t.demonstrated_mastery_pct !== null ? `${t.demonstrated_mastery_pct}% (n=${t.evidence_attempts})` : (t.provisional_mastery_pct !== null ? `Provisional ${t.provisional_mastery_pct}% (n=${t.provisional_attempts})` : '—')}</td><td>${esc(t.last_studied || '—')} / ${esc(t.last_revised || '—')}</td></tr>`).join('')}
+</tbody></table>` : '<p class="muted">No syllabus topics updated yet.</p>'}
+
+<h2>3. Evidence-Backed Mastery Certificates</h2>
+${certs.length ? `<table><thead><tr><th>Skill</th><th>Verified Accuracy</th><th>Sample Size</th><th>Distinct Dates</th><th>Evidence Span</th></tr></thead><tbody>
+${certs.map((c) => `<tr><td><strong>${esc(c.skill_label)}</strong></td><td>${c.accuracy_pct}%</td><td>${c.sample_size} verified Qs</td><td>${c.distinct_dates} dates</td><td>${esc(c.first_date)} to ${esc(c.latest_date)}</td></tr>`).join('')}
+</tbody></table>` : '<p class="muted">No mastery certificates unlocked yet (requires ≥10 verified attempts across ≥2 dates at ≥75% accuracy).</p>'}
+
+<h2>4. Proof of Improvement &amp; Personal Best Museum</h2>
+<p><strong>Best Comparable Mock:</strong> ${pb.best_comparable_mock ? `${esc(pb.best_comparable_mock.name)} (${pb.best_comparable_mock.net_score}/${pb.best_comparable_mock.max_marks} on ${esc(pb.best_comparable_mock.date)})` : '—'} · <strong>Best Section (≥5 Qs):</strong> ${pb.best_section_performance ? `${esc(pb.best_section_performance.section)} (${pb.best_section_performance.accuracy}%)` : '—'} · <strong>Resolved Mistakes:</strong> ${pb.resolved_mistakes_total || 0}</p>
+<ul>${proofCards.map((c) => `<li><strong>${esc(c.title)}:</strong> ${esc(c.evidence)}</li>`).join('') || '<li>In progress — keep logging verified practice &amp; mocks.</li>'}</ul>
+
+<h2>5. Mock Performance History</h2>
+<table><thead><tr><th>Date</th><th>Mock</th><th>Type</th><th>Score</th><th>Accuracy</th><th>Neg Marks</th></tr></thead><tbody>
+${(state.mocks || []).map((m) => `<tr><td>${esc(m.mock_date)}</td><td>${esc(m.name)}</td><td>${esc(m.mock_type)}</td><td>${m.net_score}/${m.max_marks}</td><td>${m.accuracy}%</td><td>-${m.negative_marks}</td></tr>`).join('') || '<tr><td colspan="6">No mocks logged yet.</td></tr>'}
+</tbody></table>
+
+<h2>6. Mistake-Resolution History (${resolvedErrs.length} Resolved)</h2>
+${resolvedErrs.length ? `<table><thead><tr><th>Date</th><th>Code</th><th>Section</th><th>Root Cause</th><th>Corrective Action / Notes</th></tr></thead><tbody>
+${resolvedErrs.slice(0, 40).map((e) => `<tr><td>${esc(e.error_date || '')}</td><td><strong>${esc(e.primary_error_code || '')}</strong></td><td>${esc(e.section || '')}</td><td>${esc(e.root_cause || '')}</td><td>${esc(e.notes || '')}</td></tr>`).join('')}
+</tbody></table>` : '<p class="muted">No resolved mistakes recorded yet.</p>'}
 </body></html>`;
     downloadBlob(htmlDoc, `ArixCLAT_Performance_Portfolio_${new Date().toISOString().slice(0, 10)}.html`, 'text/html;charset=utf-8');
-    app.toast('Formatted Personal Performance Portfolio downloaded!', 'gold');
+    app.toast('Complete Personal Performance Portfolio downloaded!', 'gold');
   });
 
   document.getElementById('v11-undo-last-btn')?.addEventListener('click', async () => {

@@ -268,7 +268,7 @@ export function renderCommand(root, state, app) {
         } else {
           await apiFetch(`/api/preparation/tasks/${encodeURIComponent(id)}`, {
             method: 'PATCH',
-            body: { status: status === 'completed' ? 'done' : status }
+            body: { status }
           });
         }
         app.toast(`Task marked "${STATUS_LABELS[status] || status}".`, 'success');
@@ -299,17 +299,30 @@ export function renderCommand(root, state, app) {
         method: 'POST',
         body: { daily_budget: cd.daily_minutes_target || 180 }
       });
-      app.toast(`Smart-rescheduled ${res.rescheduled || 0} unfinished task(s) across upcoming days.`, 'gold');
+      const ovCount = (res.overflow_deferred || []).length;
+      const msg = ovCount > 0
+        ? `Rescheduled ${res.rescheduled || 0} task(s). ${ovCount} task(s) deferred to protect your ${cd.daily_minutes_target || 180}m/day budget.`
+        : `Smart-rescheduled ${res.rescheduled || 0} unfinished task(s) across upcoming days.`;
+      app.toast(msg, ovCount > 0 ? 'info' : 'gold');
       await app.refreshState(true, { fresh: true });
     } catch (err) {
       app.toast(err.message, 'error');
     }
   });
 
-  // Wire Exam Countdown & Phase Configuration Modal
+  // Wire Exam Countdown & Editable Preparation Phases Configuration Modal
   document.getElementById('v11-edit-exam-plan')?.addEventListener('click', () => {
+    const phaseRowsHtml = (cd.phases || []).map((p, idx) => `
+      <div class="grid grid-4 v11-phase-row" data-phase-key="${esc(p.key || `phase_${idx + 1}`)}" style="gap:6px;align-items:center;padding:6px;border:1px solid var(--border);border-radius:8px;">
+        <input type="text" class="ep-phase-name" value="${esc(p.name)}" placeholder="Phase name" required />
+        <input type="date" class="ep-phase-date" value="${esc(p.target_date || cd.exam_date)}" required />
+        <input type="number" class="ep-phase-syl" min="0" max="100" value="${esc(p.target_syllabus_pct ?? 100)}" title="Target Syllabus %" />
+        <input type="number" class="ep-phase-mocks" min="0" max="200" value="${esc(p.target_mocks ?? 10)}" title="Target Mocks" />
+      </div>
+    `).join('');
+
     const html = `
-      <form id="v11-exam-plan-form" class="stack" style="gap:10px;">
+      <form id="v11-exam-plan-form" class="stack" style="gap:12px;">
         <div class="grid grid-2" style="gap:10px;">
           <div>
             <label class="tiny muted">Target Exam Name</label>
@@ -328,20 +341,32 @@ export function renderCommand(root, state, app) {
             <input type="number" id="ep-mins" min="30" max="720" value="${esc(cd.daily_minutes_target)}" required />
           </div>
         </div>
-        <button type="submit" class="btn btn-primary">Save Exam Plan &amp; Recalculate Phases</button>
+        <div class="stack" style="gap:6px;">
+          <div class="tiny muted" style="font-weight:700;">Preparation Phases (Name · Target Date · Syllabus % · Mocks Target)</div>
+          ${phaseRowsHtml}
+        </div>
+        <button type="submit" class="btn btn-primary">Save Exam Plan &amp; Custom Phases</button>
       </form>
     `;
-    app.openModal('Configure Exam Countdown & Targets', html);
+    app.openModal('Configure Exam Countdown & Preparation Phases', html);
     document.getElementById('v11-exam-plan-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
+        const phases = [...document.querySelectorAll('.v11-phase-row')].map((row, idx) => ({
+          key: row.dataset.phaseKey || `phase_${idx + 1}`,
+          name: row.querySelector('.ep-phase-name')?.value?.trim() || `Phase ${idx + 1}`,
+          target_date: row.querySelector('.ep-phase-date')?.value || document.getElementById('ep-date').value,
+          target_syllabus_pct: Number(row.querySelector('.ep-phase-syl')?.value || 100),
+          target_mocks: Number(row.querySelector('.ep-phase-mocks')?.value || 10)
+        }));
         await apiFetch('/api/v11/exam-plan', {
           method: 'PUT',
           body: {
             exam_name: document.getElementById('ep-name').value.trim(),
             exam_date: document.getElementById('ep-date').value,
             weekly_mock_target: Number(document.getElementById('ep-mocks').value || 2),
-            daily_minutes_target: Number(document.getElementById('ep-mins').value || 180)
+            daily_minutes_target: Number(document.getElementById('ep-mins').value || 180),
+            phases
           }
         });
         app.closeModal();

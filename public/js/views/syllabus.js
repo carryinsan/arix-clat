@@ -143,7 +143,7 @@ export function renderSyllabus(root, state, app) {
                       </select>
                     </td>
                     <td class="mono tiny text-cyan">${t.completion_pct}%</td>
-                    <td class="mono tiny">${t.demonstrated_mastery_pct !== null ? `<strong class="text-green">${t.demonstrated_mastery_pct}%</strong> <span class="muted">(n=${t.evidence_attempts})</span>` : '<span class="muted">Need ≥3 Qs</span>'}</td>
+                    <td class="mono tiny">${t.demonstrated_mastery_pct !== null ? `<strong class="text-green">${t.demonstrated_mastery_pct}%</strong> <span class="muted">(verified n=${t.evidence_attempts})</span>` : '<span class="muted">Need ≥3 verified Qs</span>'}${t.provisional_mastery_pct !== null ? `<div class="tiny muted">Provisional: ${t.provisional_mastery_pct}% (n=${t.provisional_attempts})</div>` : ''}</td>
                     <td class="tiny muted mono">${esc(t.last_studied || '—')} / ${esc(t.last_revised || '—')}</td>
                     <td>
                       <button type="button" class="btn btn-outline btn-sm syl-edit-btn" data-topic-key="${esc(t.key)}">${t.notes || t.resource_ref ? 'Edit Notes' : '+ Note'}</button>

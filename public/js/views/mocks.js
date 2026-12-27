@@ -324,6 +324,7 @@ export function renderMocks(root, state, app) {
               <button type="button" id="v9-load-sample-csv" class="btn btn-outline btn-sm">Load Sample CSV</button>
               <button type="button" id="v9-load-sample-json" class="btn btn-outline btn-sm">Load Sample JSON</button>
               <button type="button" id="v9-dl-sample-csv" class="btn btn-ghost btn-sm">Download CSV Sample</button>
+              <button type="button" id="v11-manage-tpl-btn" class="btn btn-outline btn-sm">Saved Templates (${(state.v11?.csv_templates || []).length})</button>
               <button type="button" id="v9-dl-sample-json" class="btn btn-ghost btn-sm">Download JSON Sample</button>
             </div>
           </div>
@@ -952,6 +953,19 @@ export function renderMocks(root, state, app) {
           <label class="tiny muted">Intended Section Order &amp; Time Budgets</label>
           <input type="text" id="mp-order" value="${esc(existingPlan.section_order || '')}" placeholder="e.g., Legal (35m) → English (25m) → Logical (25m) → GK (15m) → QT (20m)" />
         </div>
+        <div class="grid grid-2" style="gap:10px;align-items:center;">
+          <div>
+            <label class="tiny muted">Link to Strategy Experiment (optional)</label>
+            <select id="mp-exp-id">
+              <option value="">— None —</option>
+              ${(state.v11?.execution_lab?.experiments || []).map((ex) => `<option value="${esc(ex.id)}" ${String(existingPlan.experiment_id || '') === String(ex.id) ? 'selected' : ''}>${esc(ex.title)} (${esc(ex.experiment_type)})</option>`).join('')}
+            </select>
+          </div>
+          <label class="row" style="gap:8px;cursor:pointer;margin-top:14px;">
+            <input type="checkbox" id="mp-strategy-confirmed" style="width:auto;" ${existingPlan.strategy_confirmed ? 'checked' : ''} />
+            <span class="tiny">Confirm I actually followed this strategy in this mock</span>
+          </label>
+        </div>
         <div>
           <label class="tiny muted">Pre-Mock Strategy Note</label>
           <textarea id="mp-strategy" rows="2" placeholder="What specific execution rule are you testing?">${esc(existingPlan.intended_strategy || '')}</textarea>
@@ -978,6 +992,8 @@ export function renderMocks(root, state, app) {
             purpose: document.getElementById('mp-purpose').value,
             target_score: document.getElementById('mp-target').value,
             section_order: document.getElementById('mp-order').value.trim(),
+            experiment_id: document.getElementById('mp-exp-id')?.value || null,
+            strategy_confirmed: Boolean(document.getElementById('mp-strategy-confirmed')?.checked),
             intended_strategy: document.getElementById('mp-strategy').value.trim(),
             corrective_actions: actions,
             push_to_command: document.getElementById('mp-push-cmd').checked,
@@ -990,6 +1006,93 @@ export function renderMocks(root, state, app) {
       } catch (err) {
         app.toast(err.message, 'error');
       }
+    });
+  });
+
+
+  // V11 Saved CSV Import Templates Manager
+  document.getElementById('v11-manage-tpl-btn')?.addEventListener('click', () => {
+    const tpls = state.v11?.csv_templates || [];
+    const currentText = document.getElementById('v9-csv-text')?.value?.trim() || '';
+    const firstLine = currentText.split(/\r?\n/)[0] || 'q_no,section,selected,correct,time_sec,skill_key,difficulty,passage_ref,confidence,primary_error_code,secondary_error_code,root_cause,notes';
+    const html = `
+      <div class="stack" style="gap:12px;">
+        <form id="v11-save-tpl-form" class="stack" style="gap:8px;padding-bottom:10px;border-bottom:1px solid var(--border);">
+          <div class="grid grid-2" style="gap:8px;">
+            <div>
+              <label class="tiny muted">Template Name</label>
+              <input type="text" id="tpl-name" placeholder="e.g., LegalEdge Mock CSV" required />
+            </div>
+            <div>
+              <label class="tiny muted">Provider</label>
+              <input type="text" id="tpl-provider" placeholder="e.g., LegalEdge / LPT / Career Launcher" />
+            </div>
+          </div>
+          <div>
+            <label class="tiny muted">Header Row / Column Format</label>
+            <input type="text" id="tpl-header" class="mono tiny" value="${esc(firstLine)}" required />
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm">Save Current Format as Template</button>
+        </form>
+        <div class="stack" style="gap:6px;">
+          <strong class="tiny muted">Saved Provider Templates (${tpls.length})</strong>
+          ${tpls.map((t) => `
+            <div class="row-between" style="padding:8px;border:1px solid var(--border);border-radius:8px;gap:8px;">
+              <div>
+                <strong class="small">${esc(t.name)}</strong> <span class="badge">${esc(t.provider || 'Custom')}</span>
+                <div class="tiny mono muted">${esc(t.sample_header || '')}</div>
+              </div>
+              <div class="row" style="gap:6px;">
+                <button type="button" class="btn btn-outline btn-xs v11-apply-tpl" data-header="${esc(t.sample_header || '')}">Apply</button>
+                <button type="button" class="btn btn-ghost btn-xs v11-del-tpl" data-tpl-id="${esc(t.id)}">&times;</button>
+              </div>
+            </div>
+          `).join('') || '<p class="tiny muted">No saved CSV templates yet.</p>'}
+        </div>
+      </div>
+    `;
+    app.openModal('Saved CSV Import Templates', html);
+    document.getElementById('v11-save-tpl-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await apiFetch('/api/v11/templates', {
+          method: 'POST',
+          body: {
+            name: document.getElementById('tpl-name').value.trim(),
+            provider: document.getElementById('tpl-provider').value.trim() || 'Custom',
+            format: 'csv',
+            sample_header: document.getElementById('tpl-header').value.trim()
+          }
+        });
+        app.closeModal();
+        app.toast('CSV import template saved!', 'gold');
+        await app.refreshState(true, { fresh: true });
+      } catch (err) {
+        app.toast(err.message, 'error');
+      }
+    });
+    document.querySelectorAll('.v11-apply-tpl').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ta = document.getElementById('v9-csv-text');
+        if (ta) {
+          ta.value = `${btn.dataset.header}\n`;
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        app.closeModal();
+        app.toast('Template header loaded into CSV importer.', 'info');
+      });
+    });
+    document.querySelectorAll('.v11-del-tpl').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await apiFetch(`/api/v11/templates/${encodeURIComponent(btn.dataset.tplId)}`, { method: 'DELETE' });
+          app.closeModal();
+          app.toast('Template deleted (undo available).', 'info');
+          await app.refreshState(true, { fresh: true });
+        } catch (err) {
+          app.toast(err.message, 'error');
+        }
+      });
     });
   });
 
